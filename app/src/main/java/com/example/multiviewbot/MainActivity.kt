@@ -40,6 +40,19 @@ data class ProxyItem(
 
 class MainActivity : AppCompatActivity() {
 
+    private val defaultWebshareProxies = """
+45.38.107.97:6014:tlsjmyuf:748qw797ytxy
+38.154.185.97:6370:tlsjmyuf:748qw797ytxy
+198.46.161.42:5092:tlsjmyuf:748qw797ytxy
+64.137.10.153:5803:tlsjmyuf:748qw797ytxy
+104.164.49.38:7693:tlsjmyuf:748qw797ytxy
+23.26.71.145:5628:tlsjmyuf:748qw797ytxy
+104.239.107.47:5699:tlsjmyuf:748qw797ytxy
+23.229.19.94:8689:tlsjmyuf:748qw797ytxy
+2.57.20.2:6983:tlsjmyuf:748qw797ytxy
+198.154.89.151:6242:tlsjmyuf:748qw797ytxy
+    """.trimIndent()
+
     private val userAgents = listOf(
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36",
         "Mozilla/5.0 (Linux; Android 13; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.6422.165 Mobile Safari/537.36",
@@ -78,7 +91,6 @@ class MainActivity : AppCompatActivity() {
         })();
     """.trimIndent()
 
-    // Guard flag added so redirects don't trigger duplicate clicks
     private val autoInteractScript = """
         (function() {
             if (window.__farInteractDone) return;
@@ -184,6 +196,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         proxyInput = EditText(this).apply {
+            setText(defaultWebshareProxies)
             hint = "Proxies (1 per line): IP:PORT ya IP:PORT:USER:PASS"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
@@ -207,12 +220,13 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val fetchBtn = makeButton("Auto-Fetch US/UK/DE", "#10B981") {
-            fetchFreeProxies()
+        val resetBtn = makeButton("Reset 10 Proxies", "#10B981") {
+            proxyInput.setText(defaultWebshareProxies)
+            statusText.text = "Loaded 10 Webshare proxies!"
         }
 
         optionsRow.addView(autoClickCheck)
-        optionsRow.addView(fetchBtn)
+        optionsRow.addView(resetBtn)
 
         val startStopBtn = makeButton("START BOT", "#3B82F6") { btn ->
             if (isRunning) {
@@ -240,7 +254,7 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.addView(startStopBtn)
 
         statusText = TextView(this).apply {
-            text = "Status: Idle | Proxy: Direct | Cycle: 0"
+            text = "Status: Ready | 10 Webshare Proxies Loaded"
             textSize = 12f
             setTextColor(Color.parseColor("#38BDF8"))
             setPadding(8, 12, 8, 12)
@@ -295,29 +309,6 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = 8 }
             setOnClickListener { onClick(this) }
-        }
-    }
-
-    private fun fetchFreeProxies() {
-        statusText.text = "Fetching US/UK/DE proxies..."
-        executor.execute {
-            try {
-                val apiUrl = "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=US,GB,DE&ssl=all&anonymity=elite"
-                val text = URL(apiUrl).readText().trim()
-                val lines = text.lines().filter { it.contains(":") }.take(15)
-                runOnUiThread {
-                    if (lines.isNotEmpty()) {
-                        proxyInput.setText(lines.joinToString("\n"))
-                        statusText.text = "Loaded ${lines.size} US/UK/DE proxies!"
-                    } else {
-                        statusText.text = "No free proxies found. Paste your own."
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    statusText.text = "Fetch failed. Paste proxies manually."
-                }
-            }
         }
     }
 
@@ -376,7 +367,7 @@ class MainActivity : AppCompatActivity() {
                     super.onReceivedError(view, request, error)
                     if (isRunning && request?.isForMainFrame == true && parsedProxies.size > 1) {
                         runOnUiThread {
-                            statusText.text = "Proxy dead (${activeProxy?.hostPort}), switching next cycle..."
+                            statusText.text = "Proxy issue (${activeProxy?.hostPort}), switching next cycle..."
                         }
                         cycleCount = cyclesPerProxy - 1
                     }
