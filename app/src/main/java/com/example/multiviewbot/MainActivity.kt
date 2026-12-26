@@ -8,8 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -46,9 +49,10 @@ class MainActivity : AppCompatActivity() {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0"
     )
 
-    // WebRTC Block + Fingerprint Spoofing (Canvas, Hardware, WebGL, WebDriver)
     private val antiDetectScript = """
         (function() {
+            if (window.__farAntiDetect) return;
+            window.__farAntiDetect = true;
             const noop = function() { throw new Error('WebRTC Disabled'); };
             window.RTCPeerConnection = noop;
             window.webkitRTCPeerConnection = noop;
@@ -62,7 +66,6 @@ class MainActivity : AppCompatActivity() {
             Object.defineProperty(navigator, 'deviceMemory', { get: () => mem });
             Object.defineProperty(navigator, 'webdriver', { get: () => false });
             Object.defineProperty(navigator, 'doNotTrack', { get: () => '1' });
-
             const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
             HTMLCanvasElement.prototype.toDataURL = function(type) {
                 const ctx = this.getContext('2d');
@@ -75,9 +78,11 @@ class MainActivity : AppCompatActivity() {
         })();
     """.trimIndent()
 
-    // Human-style Auto-Scroll & Auto-Click (5-8 sec delay)
+    // Guard flag added so redirects don't trigger duplicate clicks
     private val autoInteractScript = """
         (function() {
+            if (window.__farInteractDone) return;
+            window.__farInteractDone = true;
             const delay = 5000 + Math.floor(Math.random() * 3000);
             setTimeout(() => {
                 let scrolls = 0;
@@ -130,7 +135,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(16, 16, 16, 16)
         }
 
-        // Top Header Bar
         val headerBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -164,7 +168,6 @@ class MainActivity : AppCompatActivity() {
         headerBar.addView(toggleBtn)
         headerBar.addView(checkIpBtn)
 
-        // Collapsible Settings Card
         settingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = makeCardBg("#1E293B")
@@ -236,7 +239,6 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.addView(optionsRow)
         settingsPanel.addView(startStopBtn)
 
-        // Status Bar
         statusText = TextView(this).apply {
             text = "Status: Idle | Proxy: Direct | Cycle: 0"
             textSize = 12f
@@ -244,7 +246,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(8, 12, 8, 12)
         }
 
-        // 4-Screen Grid (2x2)
         val gridLayout = GridLayout(this).apply {
             rowCount = 2
             columnCount = 2
@@ -334,6 +335,15 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
+    private fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
     private fun createProtectedWebView(): WebView {
         return WebView(this).apply {
             setBackgroundColor(Color.parseColor("#1E293B"))
@@ -358,7 +368,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // HTTP 407 Proxy Authentication Fix
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (isRunning && request?.isForMainFrame == true && parsedProxies.size > 1) {
+                        runOnUiThread {
+                            statusText.text = "Proxy dead (${activeProxy?.hostPort}), switching next cycle..."
+                        }
+                        cycleCount = cyclesPerProxy - 1
+                    }
+                }
+
                 override fun onReceivedHttpAuthRequest(
                     view: WebView?,
                     handler: HttpAuthHandler?,
@@ -431,12 +454,13 @@ class MainActivity : AppCompatActivity() {
     private val loopRunnable = object : Runnable {
         override fun run() {
             if (!isRunning) return
-            val targetUrl = urlInput.text.toString().trim()
-            if (targetUrl.isEmpty()) {
+            val rawUrl = urlInput.text.toString().trim()
+            if (rawUrl.isEmpty()) {
                 Toast.makeText(this@MainActivity, "Pehle Direct Link paste karo!", Toast.LENGTH_SHORT).show()
                 stopBot()
                 return
             }
+            val targetUrl = normalizeUrl(rawUrl)
 
             parsedProxies = parseProxies()
             if (parsedProxies.isNotEmpty() && cycleCount % cyclesPerProxy == 0) {
@@ -469,12 +493,14 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Direct Link khali hai!", Toast.LENGTH_SHORT).show()
             return
         }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isRunning = true
         cycleCount = 0
         handler.post(loopRunnable)
     }
 
     private fun stopBot() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isRunning = false
         handler.removeCallbacks(loopRunnable)
         statusText.text = "Status: Stopped | Total Cycles: $cycleCount"
