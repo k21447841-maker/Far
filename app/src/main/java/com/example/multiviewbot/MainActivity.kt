@@ -31,10 +31,15 @@ import androidx.webkit.WebViewFeature
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 data class ProxyItem(
@@ -44,22 +49,14 @@ data class ProxyItem(
     val password: String? = null
 ) {
     val hostPort: String get() = "$host:$port"
+    fun toLine(): String = if (!username.isNullOrEmpty() && !password.isNullOrEmpty()) {
+        "$host:$port:$username:$password"
+    } else {
+        "$host:$port"
+    }
 }
 
 class MainActivity : AppCompatActivity() {
-
-    private val defaultWebshareProxies = """
-45.38.107.97:6014:tlsjmyuf:748qw797ytxy
-38.154.185.97:6370:tlsjmyuf:748qw797ytxy
-198.46.161.42:5092:tlsjmyuf:748qw797ytxy
-64.137.10.153:5803:tlsjmyuf:748qw797ytxy
-104.164.49.38:7693:tlsjmyuf:748qw797ytxy
-23.26.71.145:5628:tlsjmyuf:748qw797ytxy
-104.239.107.47:5699:tlsjmyuf:748qw797ytxy
-23.229.19.94:8689:tlsjmyuf:748qw797ytxy
-2.57.20.2:6983:tlsjmyuf:748qw797ytxy
-198.154.89.151:6242:tlsjmyuf:748qw797ytxy
-    """.trimIndent()
 
     private val userAgents = listOf(
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36",
@@ -139,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     private var localProxyPort = 0
 
     @Volatile private var activeProxy: ProxyItem? = null
+    @Volatile private var isScanning = false
     private var isRunning = false
     private var cycleCount = 0
     private var currentProxyIndex = 0
@@ -167,7 +165,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val titleText = TextView(this).apply {
-            text = "FarApp Pro"
+            text = "FarApp VPN Pro"
             textSize = 18f
             setTextColor(Color.parseColor("#F8FAFC"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -196,7 +194,7 @@ class MainActivity : AppCompatActivity() {
         settingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = makeCardBg("#1E293B")
-            setPadding(20, 20, 20, 20)
+            setPadding(18, 18, 18, 18)
         }
 
         urlInput = EditText(this).apply {
@@ -204,26 +202,49 @@ class MainActivity : AppCompatActivity() {
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             background = makeCardBg("#0F172A")
-            setPadding(20, 16, 20, 16)
+            setPadding(20, 14, 20, 14)
             setSingleLine(true)
         }
 
+        // Built-in High CPM Country VPN Bar
+        val vpnLabel = TextView(this).apply {
+            text = "In-App High CPM VPN (Auto-Test Live Servers):"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(4, 10, 4, 6)
+        }
+
+        val countryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val btnUS = makeCountryBtn("USA", "#2563EB") { fetchAndTestVpnServers("US", "USA") }
+        val btnUK = makeCountryBtn("UK", "#7C3AED") { fetchAndTestVpnServers("GB", "UK") }
+        val btnDE = makeCountryBtn("DE", "#D97706") { fetchAndTestVpnServers("DE", "Germany") }
+        val btnAll = makeCountryBtn("ALL 3", "#10B981") { fetchAndTestVpnServers("US,GB,DE", "US/UK/DE") }
+
+        countryRow.addView(btnUS)
+        countryRow.addView(btnUK)
+        countryRow.addView(btnDE)
+        countryRow.addView(btnAll)
+
         proxyInput = EditText(this).apply {
-            setText(defaultWebshareProxies)
-            hint = "Proxies (1 per line): IP:PORT ya IP:PORT:USER:PASS"
+            hint = "Live VPN servers yahan aayenge (ya apni proxies paste karo)"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
+            textSize = 12f
             background = makeCardBg("#0F172A")
-            setPadding(20, 16, 20, 16)
-            minLines = 3
-            maxLines = 4
+            setPadding(18, 12, 18, 12)
+            minLines = 2
+            maxLines = 3
             gravity = Gravity.TOP
         }
 
         val optionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 12, 0, 8)
+            setPadding(0, 8, 0, 6)
         }
 
         autoClickCheck = CheckBox(this).apply {
@@ -233,13 +254,17 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val resetBtn = makeButton("Reset 10 Proxies", "#10B981") {
-            proxyInput.setText(defaultWebshareProxies)
-            statusText.text = "Loaded 10 Webshare proxies!"
+        val clearBtn = makeButton("Clear (Phone VPN)", "#475569") {
+            proxyInput.setText("")
+            activeProxy = null
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                ProxyController.getInstance().clearProxyOverride(singleExecutor) {}
+            }
+            statusText.text = "Cleared! Direct / Phone VPN mode active."
         }
 
         optionsRow.addView(autoClickCheck)
-        optionsRow.addView(resetBtn)
+        optionsRow.addView(clearBtn)
 
         val startStopBtn = makeButton("START BOT", "#3B82F6") { btn ->
             if (isRunning) {
@@ -257,20 +282,22 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 8 }
+            ).apply { topMargin = 6 }
         }
 
         settingsPanel.addView(urlInput)
-        settingsPanel.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 12) })
+        settingsPanel.addView(vpnLabel)
+        settingsPanel.addView(countryRow)
+        settingsPanel.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 8) })
         settingsPanel.addView(proxyInput)
         settingsPanel.addView(optionsRow)
         settingsPanel.addView(startStopBtn)
 
         statusText = TextView(this).apply {
-            text = "Status: Ready | 10 Webshare Proxies Loaded"
+            text = "Status: Ready | Tap USA / UK / DE / ALL 3 to connect VPN"
             textSize = 12f
             setTextColor(Color.parseColor("#38BDF8"))
-            setPadding(8, 12, 8, 12)
+            setPadding(8, 10, 8, 10)
         }
 
         val gridLayout = GridLayout(this).apply {
@@ -303,7 +330,139 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootLayout)
     }
 
-    // Local Proxy Bridge: injects Proxy-Authorization header so HTTPS CONNECT never fails
+    private fun makeCountryBtn(label: String, hex: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            background = makeCardBg(hex)
+            setPadding(8, 10, 8, 10)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(4, 0, 4, 0)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    // Fetch & live-test HTTPS CONNECT tunnel for US / UK / DE servers
+    private fun fetchAndTestVpnServers(countryCodes: String, label: String) {
+        if (isScanning) {
+            Toast.makeText(this, "Already scanning servers...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isScanning = true
+        statusText.text = "Scanning & testing live $label HTTPS servers..."
+
+        proxyPool.execute {
+            try {
+                val rawSet = LinkedHashSet<String>()
+                val codes = countryCodes.split(",")
+                for (cc in codes) {
+                    val urls = listOf(
+                        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=4000&country=$cc&ssl=yes&anonymity=all",
+                        "https://www.proxy-list.download/api/v1/get?type=https&country=$cc"
+                    )
+                    for (u in urls) {
+                        try {
+                            val conn = URL(u).openConnection() as HttpURLConnection
+                            conn.connectTimeout = 5000
+                            conn.readTimeout = 5000
+                            val text = conn.inputStream.bufferedReader().use { it.readText() }
+                            text.lines().forEach { line ->
+                                val clean = line.trim()
+                                if (clean.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+:\\d+$"))) {
+                                    rawSet.add(clean)
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+
+                val candidates = rawSet.shuffled().take(60)
+                if (candidates.isEmpty()) {
+                    runOnUiThread {
+                        statusText.text = "No $label servers returned. Try again or use Phone VPN."
+                        isScanning = false
+                    }
+                    return@execute
+                }
+
+                runOnUiThread {
+                    statusText.text = "Testing ${candidates.size} $label servers (HTTPS tunnel check)..."
+                }
+
+                val working = CopyOnWriteArrayList<ProxyItem>()
+                val testerPool = Executors.newFixedThreadPool(15)
+                val latch = CountDownLatch(candidates.size)
+
+                for (c in candidates) {
+                    testerPool.execute {
+                        try {
+                            if (working.size < 10) {
+                                val parts = c.split(":")
+                                val item = ProxyItem(parts[0], parts[1].toInt())
+                                if (testProxyHttps(item)) {
+                                    working.add(item)
+                                    runOnUiThread {
+                                        statusText.text = "Found ${working.size} LIVE $label servers..."
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                }
+
+                latch.await(15, TimeUnit.SECONDS)
+                testerPool.shutdownNow()
+
+                runOnUiThread {
+                    isScanning = false
+                    if (working.isNotEmpty()) {
+                        proxyInput.setText(working.joinToString("\n") { it.toLine() })
+                        currentProxyIndex = 0
+                        statusText.text = "VPN Ready: ${working.size} LIVE $label servers loaded! Tap CHECK IP."
+                    } else {
+                        statusText.text = "0 live free $label servers right now. Try ALL 3 or Phone VPN."
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    isScanning = false
+                    statusText.text = "Scan error. Check internet and retry."
+                }
+            }
+        }
+    }
+
+    private fun testProxyHttps(proxy: ProxyItem): Boolean {
+        var s: Socket? = null
+        return try {
+            s = Socket()
+            s.connect(InetSocketAddress(proxy.host, proxy.port), 3500)
+            s.soTimeout = 3500
+            val out = s.getOutputStream()
+            val authHeader = if (!proxy.username.isNullOrEmpty() && !proxy.password.isNullOrEmpty()) {
+                val b64 = Base64.encodeToString("${proxy.username}:${proxy.password}".toByteArray(), Base64.NO_WRAP)
+                "Proxy-Authorization: Basic $b64\r\n"
+            } else ""
+            val req = "CONNECT api.ipify.org:443 HTTP/1.1\r\nHost: api.ipify.org:443\r\n${authHeader}Connection: close\r\n\r\n"
+            out.write(req.toByteArray(Charsets.ISO_8859_1))
+            out.flush()
+            val buf = ByteArray(128)
+            val n = s.getInputStream().read(buf)
+            if (n <= 0) return false
+            val resp = String(buf, 0, n, Charsets.ISO_8859_1)
+            resp.contains("200")
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { s?.close() } catch (_: Exception) {}
+        }
+    }
+
     private fun startLocalProxyBridge() {
         proxyPool.execute {
             try {
@@ -342,7 +501,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             upstream = Socket()
-            upstream.connect(InetSocketAddress(proxy.host, proxy.port), 15000)
+            upstream.connect(InetSocketAddress(proxy.host, proxy.port), 12000)
             upstream.soTimeout = 20000
 
             val upOut = upstream.getOutputStream()
@@ -402,10 +561,10 @@ class MainActivity : AppCompatActivity() {
     private fun makeButton(label: String, hex: String, onClick: (Button) -> Unit): Button {
         return Button(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.WHITE)
             background = makeCardBg(hex)
-            setPadding(24, 12, 24, 12)
+            setPadding(20, 10, 20, 10)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -466,7 +625,7 @@ class MainActivity : AppCompatActivity() {
                     super.onReceivedError(view, request, error)
                     if (isRunning && request?.isForMainFrame == true && parsedProxies.size > 1) {
                         runOnUiThread {
-                            statusText.text = "Proxy issue (${activeProxy?.hostPort}), switching next cycle..."
+                            statusText.text = "Server slow (${activeProxy?.hostPort}), switching next cycle..."
                         }
                         cycleCount = cyclesPerProxy - 1
                     }
@@ -504,13 +663,13 @@ class MainActivity : AppCompatActivity() {
                 singleExecutor
             ) {
                 runOnUiThread {
-                    statusText.text = "Running | Proxy: ${proxy.hostPort} | Cycle: $cycleCount"
+                    statusText.text = "Running | VPN: ${proxy.hostPort} | Cycle: $cycleCount"
                     onReady()
                 }
             }
         } else {
             runOnUiThread {
-                statusText.text = "Proxy Bridge starting... try again"
+                statusText.text = "VPN Bridge starting... try again"
                 onReady()
             }
         }
@@ -546,7 +705,7 @@ class MainActivity : AppCompatActivity() {
                     executeCycle(targetUrl)
                 }
             } else {
-                statusText.text = "Running | Proxy: ${activeProxy?.hostPort ?: "Direct"} | Cycle: $cycleCount"
+                statusText.text = "Running | VPN: ${activeProxy?.hostPort ?: "Direct/Phone VPN"} | Cycle: $cycleCount"
                 executeCycle(targetUrl)
             }
 
