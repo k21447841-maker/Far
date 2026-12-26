@@ -6,11 +6,11 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
-import android.webkit.HttpAuthHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -28,15 +28,23 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
-import java.net.URL
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.Executors
 import kotlin.random.Random
 
 data class ProxyItem(
-    val hostPort: String,
+    val host: String,
+    val port: Int,
     val username: String? = null,
     val password: String? = null
-)
+) {
+    val hostPort: String get() = "$host:$port"
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -124,12 +132,16 @@ class MainActivity : AppCompatActivity() {
 
     private val webViews = mutableListOf<WebView>()
     private val handler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
+    private val proxyPool = Executors.newCachedThreadPool()
+    private val singleExecutor = Executors.newSingleThreadExecutor()
 
+    private var localServerSocket: ServerSocket? = null
+    private var localProxyPort = 0
+
+    @Volatile private var activeProxy: ProxyItem? = null
     private var isRunning = false
     private var cycleCount = 0
     private var currentProxyIndex = 0
-    private var activeProxy: ProxyItem? = null
     private var parsedProxies = listOf<ProxyItem>()
 
     private lateinit var urlInput: EditText
@@ -140,6 +152,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startLocalProxyBridge()
 
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -290,6 +303,95 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootLayout)
     }
 
+    // Local Proxy Bridge: injects Proxy-Authorization header so HTTPS CONNECT never fails
+    private fun startLocalProxyBridge() {
+        proxyPool.execute {
+            try {
+                val server = ServerSocket(0)
+                localServerSocket = server
+                localProxyPort = server.localPort
+                while (!server.isClosed) {
+                    val client = server.accept()
+                    proxyPool.execute { handleProxyClient(client) }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun handleProxyClient(client: Socket) {
+        var upstream: Socket? = null
+        try {
+            val proxy = activeProxy ?: run { client.close(); return }
+            client.soTimeout = 20000
+            val clientIn = client.getInputStream()
+            val headerBytes = readHttpHeaders(clientIn)
+            if (headerBytes.isEmpty()) { client.close(); return }
+
+            val headerStr = String(headerBytes, Charsets.ISO_8859_1)
+            val firstLineEnd = headerStr.indexOf("\r\n")
+            if (firstLineEnd <= 0) { client.close(); return }
+
+            val outHeader = if (!proxy.username.isNullOrEmpty() && !proxy.password.isNullOrEmpty()) {
+                val cred = "${proxy.username}:${proxy.password}"
+                val b64 = Base64.encodeToString(cred.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                headerStr.substring(0, firstLineEnd + 2) +
+                    "Proxy-Authorization: Basic $b64\r\n" +
+                    headerStr.substring(firstLineEnd + 2)
+            } else {
+                headerStr
+            }
+
+            upstream = Socket()
+            upstream.connect(InetSocketAddress(proxy.host, proxy.port), 15000)
+            upstream.soTimeout = 20000
+
+            val upOut = upstream.getOutputStream()
+            upOut.write(outHeader.toByteArray(Charsets.ISO_8859_1))
+            upOut.flush()
+
+            val upIn = upstream.getInputStream()
+            val clientOut = client.getOutputStream()
+
+            val t = proxyPool.submit { pipeStream(clientIn, upOut) }
+            pipeStream(upIn, clientOut)
+            t.cancel(true)
+        } catch (_: Exception) {
+        } finally {
+            try { upstream?.close() } catch (_: Exception) {}
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun readHttpHeaders(input: InputStream): ByteArray {
+        val baos = ByteArrayOutputStream()
+        var state = 0
+        while (baos.size() < 65536) {
+            val b = input.read()
+            if (b == -1) break
+            baos.write(b)
+            state = when {
+                state == 0 && b == '\r'.code -> 1
+                state == 1 && b == '\n'.code -> 2
+                state == 2 && b == '\r'.code -> 3
+                state == 3 && b == '\n'.code -> return baos.toByteArray()
+                else -> 0
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    private fun pipeStream(input: InputStream, output: OutputStream) {
+        val buf = ByteArray(8192)
+        try {
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+                output.flush()
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun makeCardBg(hex: String): GradientDrawable {
         return GradientDrawable().apply {
             setColor(Color.parseColor(hex))
@@ -316,23 +418,20 @@ class MainActivity : AppCompatActivity() {
         return proxyInput.text.toString().lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() && it.contains(":") }
-            .map { line ->
+            .mapNotNull { line ->
                 val parts = line.split(":")
+                val port = parts.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
                 if (parts.size >= 4) {
-                    ProxyItem("${parts[0]}:${parts[1]}", parts[2], parts[3])
+                    ProxyItem(parts[0], port, parts[2], parts[3])
                 } else {
-                    ProxyItem("${parts[0]}:${parts[1]}")
+                    ProxyItem(parts[0], port)
                 }
             }
     }
 
     private fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
-        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
     }
 
     private fun createProtectedWebView(): WebView {
@@ -372,20 +471,6 @@ class MainActivity : AppCompatActivity() {
                         cycleCount = cyclesPerProxy - 1
                     }
                 }
-
-                override fun onReceivedHttpAuthRequest(
-                    view: WebView?,
-                    handler: HttpAuthHandler?,
-                    host: String?,
-                    realm: String?
-                ) {
-                    val proxy = activeProxy
-                    if (proxy?.username != null && proxy.password != null) {
-                        handler?.proceed(proxy.username, proxy.password)
-                    } else {
-                        super.onReceivedHttpAuthRequest(view, handler, host, realm)
-                    }
-                }
             }
         }
     }
@@ -395,7 +480,7 @@ class MainActivity : AppCompatActivity() {
         if (parsedProxies.isEmpty()) {
             activeProxy = null
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-                ProxyController.getInstance().clearProxyOverride(executor) {
+                ProxyController.getInstance().clearProxyOverride(singleExecutor) {
                     runOnUiThread { onReady() }
                 }
             } else {
@@ -409,14 +494,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyProxy(proxy: ProxyItem, onReady: () -> Unit) {
         activeProxy = proxy
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) && localProxyPort > 0) {
             val proxyConfig = ProxyConfig.Builder()
-                .addProxyRule(proxy.hostPort)
+                .addProxyRule("http://127.0.0.1:$localProxyPort")
                 .build()
 
             ProxyController.getInstance().setProxyOverride(
                 proxyConfig,
-                executor
+                singleExecutor
             ) {
                 runOnUiThread {
                     statusText.text = "Running | Proxy: ${proxy.hostPort} | Cycle: $cycleCount"
@@ -425,7 +510,7 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             runOnUiThread {
-                statusText.text = "Proxy Override not supported on this device"
+                statusText.text = "Proxy Bridge starting... try again"
                 onReady()
             }
         }
@@ -500,5 +585,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         stopBot()
+        try { localServerSocket?.close() } catch (_: Exception) {}
     }
 }
