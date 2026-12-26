@@ -883,7 +883,7 @@ class MainActivity : AppCompatActivity() {
             proxyInput.setText(snap.joinToString("\n") { it.toLine() })
             statusText.text = "S${slot + 1} Blocked (${bad.hostPort}: $reason) -> Switching | Live: ${snap.size}"
 
-            if (snap.size < 6 && !isScanning) {
+            if (snap.size < 8 && !isScanning) {
                 fetchAndTestVpnServers(lastCountryCodes, lastCountryLabel, true)
             }
 
