@@ -464,6 +464,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
                         statusText.text = "Verified $label Pool | Live: ${liveServers.size} | Blocked: ${blockedServers.size}"
+                        if (isRunning && !isBackgroundRefill) {
+                            handler.removeCallbacksAndMessages(null)
+                            handler.post(loopRunnable)
+                        }
                     } else if (!isBackgroundRefill) {
                         statusText.text = "0 real $label servers live right now. Try ALL 3 or Phone VPN."
                     }
@@ -498,7 +502,6 @@ class MainActivity : AppCompatActivity() {
             try { s?.close() } catch (_: Exception) {}
         }
 
-        // Dual GeoIP Country Check (ip-api + ipinfo fallback)
         val javaProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(proxy.host, proxy.port))
         val geoUrls = listOf("http://ip-api.com/line/?fields=countryCode", "https://ipinfo.io/country")
         for (u in geoUrls) {
@@ -526,7 +529,7 @@ class MainActivity : AppCompatActivity() {
         liveServers.removeAll { it.hostPort == bad.hostPort }
 
         runOnUiThread {
-            handler.removeCallbacks(loopRunnable)
+            handler.removeCallbacksAndMessages(null)
             proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
             statusText.text = "Blocked (${bad.hostPort}: $reason) -> Switching... | Live: ${liveServers.size}"
 
@@ -588,7 +591,6 @@ class MainActivity : AppCompatActivity() {
                 headerStr
             }
 
-            // Only count upstream connect failures as proxy failures
             upstream = Socket()
             try {
                 upstream.connect(InetSocketAddress(proxy.host, proxy.port), 10000)
@@ -815,7 +817,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Staggered loading + Fake Referrer to prevent instant bot blocks
     private fun executeStaggeredCycle(url: String) {
         wipeAllBrowserData()
         var delayMs = 0L
