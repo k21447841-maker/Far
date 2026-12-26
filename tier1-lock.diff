@@ -1,0 +1,7 @@
+--- a/app/src/main/java/com/example/multiviewbot/MainActivity.kt
++++ b/app/src/main/java/com/example/multiviewbot/MainActivity.kt
+@@ -112,3 +112,3 @@
+-    private var lastCountryCodes = "US,GB,DE"
+-    private var lastCountryLabel = "US/UK/DE"
++    private var lastCountryCodes = "US,GB,DE,CA,AU,FR,NL,SE,CH"
++    private var lastCountryLabel = "Tier-1"
