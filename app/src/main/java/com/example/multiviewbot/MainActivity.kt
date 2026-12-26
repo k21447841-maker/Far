@@ -71,6 +71,15 @@ class MainActivity : AppCompatActivity() {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0"
     )
 
+    private val referers = listOf(
+        "https://www.google.com/",
+        "https://m.facebook.com/",
+        "https://t.co/",
+        "https://www.youtube.com/",
+        "https://www.reddit.com/",
+        "https://www.bing.com/"
+    )
+
     private val antiDetectScript = """
         (function() {
             if (window.__farAntiDetect) return;
@@ -87,7 +96,7 @@ class MainActivity : AppCompatActivity() {
             Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
             Object.defineProperty(navigator, 'deviceMemory', { get: () => mem });
             Object.defineProperty(navigator, 'webdriver', { get: () => false });
-            Object.defineProperty(navigator, 'doNotTrack', { get: () => '1' });
+            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
             const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
             HTMLCanvasElement.prototype.toDataURL = function(type) {
                 const ctx = this.getContext('2d');
@@ -104,11 +113,11 @@ class MainActivity : AppCompatActivity() {
         (function() {
             if (window.__farInteractDone) return;
             window.__farInteractDone = true;
-            const delay = 5000 + Math.floor(Math.random() * 3000);
+            const delay = 5000 + Math.floor(Math.random() * 4000);
             setTimeout(() => {
                 let scrolls = 0;
                 const scrollTimer = setInterval(() => {
-                    window.scrollBy({ top: 180 + Math.floor(Math.random() * 250), behavior: 'smooth' });
+                    window.scrollBy({ top: 160 + Math.floor(Math.random() * 240), behavior: 'smooth' });
                     scrolls++;
                     if (scrolls >= 3) {
                         clearInterval(scrollTimer);
@@ -123,13 +132,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }, 1500);
                     }
-                }, 1200);
+                }, 1300);
             }, delay);
         })();
     """.trimIndent()
 
-    private val reloadIntervalMs = 35000L
-    private val cyclesPerProxy = 5
+    private val reloadIntervalMs = 45000L
+    private val cyclesPerProxy = 4
     private val maxServersTarget = 100
 
     private val webViews = mutableListOf<WebView>()
@@ -219,7 +228,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val vpnLabel = TextView(this).apply {
-            text = "Strict Tier-1 High CPM VPN (Verified Country Lock):"
+            text = "Strict Tier-1 High CPM VPN (GeoIP Verified + Anti-Block):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(4, 10, 4, 6)
@@ -408,12 +417,12 @@ class MainActivity : AppCompatActivity() {
 
                 if (!isBackgroundRefill) {
                     runOnUiThread {
-                        statusText.text = "GeoIP-verifying ${candidates.size} $label servers (Rejecting fake countries)..."
+                        statusText.text = "GeoIP-verifying ${candidates.size} $label servers..."
                     }
                 }
 
                 val foundNow = CopyOnWriteArrayList<ProxyItem>()
-                val testerPool = Executors.newFixedThreadPool(25)
+                val testerPool = Executors.newFixedThreadPool(20)
                 val latch = CountDownLatch(candidates.size)
 
                 for (c in candidates) {
@@ -468,7 +477,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Step 1: Verify HTTPS CONNECT tunnel. Step 2: Verify real exit country via ip-api.com
     private fun testProxyHttpsAndCountry(proxy: ProxyItem, allowedCountries: Set<String>): Boolean {
         var s: Socket? = null
         try {
@@ -490,17 +498,19 @@ class MainActivity : AppCompatActivity() {
             try { s?.close() } catch (_: Exception) {}
         }
 
-        // Real Exit Country Check
-        return try {
-            val javaProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(proxy.host, proxy.port))
-            val conn = URL("http://ip-api.com/line/?fields=countryCode").openConnection(javaProxy) as HttpURLConnection
-            conn.connectTimeout = 3500
-            conn.readTimeout = 3500
-            val cc = conn.inputStream.bufferedReader().use { it.readText() }.trim().uppercase()
-            cc in allowedCountries
-        } catch (_: Exception) {
-            false
+        // Dual GeoIP Country Check (ip-api + ipinfo fallback)
+        val javaProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(proxy.host, proxy.port))
+        val geoUrls = listOf("http://ip-api.com/line/?fields=countryCode", "https://ipinfo.io/country")
+        for (u in geoUrls) {
+            try {
+                val conn = URL(u).openConnection(javaProxy) as HttpURLConnection
+                conn.connectTimeout = 3500
+                conn.readTimeout = 3500
+                val cc = conn.inputStream.bufferedReader().use { it.readText() }.trim().uppercase()
+                if (cc.length == 2) return cc in allowedCountries
+            } catch (_: Exception) {}
         }
+        return false
     }
 
     private fun reportCurrentServerBlocked(reason: String) {
@@ -508,7 +518,7 @@ class MainActivity : AppCompatActivity() {
         val bad = activeProxy ?: return
 
         val fails = currentServerFailures.incrementAndGet()
-        if (fails < 2) return
+        if (fails < 3) return
 
         isSwitching = true
         currentServerFailures.set(0)
@@ -516,8 +526,9 @@ class MainActivity : AppCompatActivity() {
         liveServers.removeAll { it.hostPort == bad.hostPort }
 
         runOnUiThread {
+            handler.removeCallbacks(loopRunnable)
             proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
-            statusText.text = "Blocked (${bad.hostPort}: $reason) -> Auto-Switching... | Live: ${liveServers.size}"
+            statusText.text = "Blocked (${bad.hostPort}: $reason) -> Switching... | Live: ${liveServers.size}"
 
             if (liveServers.size < 5 && !isScanning) {
                 fetchAndTestVpnServers(lastCountryCodes, lastCountryLabel, true)
@@ -529,7 +540,8 @@ class MainActivity : AppCompatActivity() {
                 val targetUrl = normalizeUrl(urlInput.text.toString())
                 applyProxy(next) {
                     isSwitching = false
-                    executeCycle(targetUrl)
+                    executeStaggeredCycle(targetUrl)
+                    handler.postDelayed(loopRunnable, reloadIntervalMs)
                 }
             } else {
                 isSwitching = false
@@ -576,8 +588,14 @@ class MainActivity : AppCompatActivity() {
                 headerStr
             }
 
+            // Only count upstream connect failures as proxy failures
             upstream = Socket()
-            upstream.connect(InetSocketAddress(proxy.host, proxy.port), 10000)
+            try {
+                upstream.connect(InetSocketAddress(proxy.host, proxy.port), 10000)
+            } catch (_: Exception) {
+                reportCurrentServerBlocked("Connect Fail")
+                return
+            }
             upstream.soTimeout = 15000
 
             val upOut = upstream.getOutputStream()
@@ -591,7 +609,6 @@ class MainActivity : AppCompatActivity() {
             pipeStream(upIn, clientOut)
             t.cancel(true)
         } catch (_: Exception) {
-            reportCurrentServerBlocked("Tunnel Fail")
         } finally {
             try { upstream?.close() } catch (_: Exception) {}
             try { client.close() } catch (_: Exception) {}
@@ -692,7 +709,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val title = view?.title?.lowercase() ?: ""
-                    if (isRunning && (title.contains("access denied") || title.contains("403 forbidden") || title.contains("attention required"))) {
+                    if (isRunning && (title.contains("access denied") || title.contains("403 forbidden") || title.contains("attention required") || title.contains("just a moment"))) {
                         reportCurrentServerBlocked("Site Blocked")
                         return
                     }
@@ -708,7 +725,7 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     super.onReceivedError(view, request, error)
                     if (isRunning && request?.isForMainFrame == true) {
-                        reportCurrentServerBlocked("Timeout/Error")
+                        reportCurrentServerBlocked("Page Error")
                     }
                 }
             }
@@ -785,24 +802,36 @@ class MainActivity : AppCompatActivity() {
                 val proxy = liveServers[currentProxyIndex % liveServers.size]
                 currentProxyIndex++
                 applyProxy(proxy) {
-                    executeCycle(targetUrl)
+                    executeStaggeredCycle(targetUrl)
                 }
             } else {
                 statusText.text = "Active: ${activeProxy?.hostPort ?: "Direct/Phone VPN"} | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
-                executeCycle(targetUrl)
+                executeStaggeredCycle(targetUrl)
             }
 
             cycleCount++
-            val randomDelay = reloadIntervalMs + Random.nextLong(0, 8000)
+            val randomDelay = reloadIntervalMs + Random.nextLong(0, 10000)
             handler.postDelayed(this, randomDelay)
         }
     }
 
-    private fun executeCycle(url: String) {
+    // Staggered loading + Fake Referrer to prevent instant bot blocks
+    private fun executeStaggeredCycle(url: String) {
         wipeAllBrowserData()
+        var delayMs = 0L
         webViews.forEach { wv ->
-            wv.settings.userAgentString = userAgents.random()
-            wv.loadUrl(url)
+            val currentDelay = delayMs
+            handler.postDelayed({
+                if (isRunning) {
+                    wv.settings.userAgentString = userAgents.random()
+                    val headers = mapOf(
+                        "Referer" to referers.random(),
+                        "Accept-Language" to "en-US,en;q=0.9"
+                    )
+                    wv.loadUrl(url, headers)
+                }
+            }, currentDelay)
+            delayMs += Random.nextLong(3000, 6000)
         }
     }
 
@@ -822,7 +851,7 @@ class MainActivity : AppCompatActivity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isRunning = false
         isSwitching = false
-        handler.removeCallbacks(loopRunnable)
+        handler.removeCallbacksAndMessages(null)
         statusText.text = "Stopped | Cycles: $cycleCount | Live: ${liveServers.size} | Blocked: ${blockedServers.size}"
     }
 
