@@ -56,7 +56,8 @@ data class ProxyItem(
     val host: String,
     val port: Int,
     val username: String? = null,
-    val password: String? = null
+    val password: String? = null,
+    val country: String = "US"
 ) {
     val hostPort: String get() = "$host:$port"
     fun toLine(): String = if (!username.isNullOrEmpty() && !password.isNullOrEmpty()) {
@@ -85,35 +86,6 @@ class MainActivity : AppCompatActivity() {
         "https://www.reddit.com/",
         "https://www.bing.com/"
     )
-
-    private val antiDetectScript = """
-        (function() {
-            if (window.__farAntiDetect) return;
-            window.__farAntiDetect = true;
-            const noop = function() { throw new Error('WebRTC Disabled'); };
-            window.RTCPeerConnection = noop;
-            window.webkitRTCPeerConnection = noop;
-            window.mozRTCPeerConnection = noop;
-            if (navigator.mediaDevices) {
-                navigator.mediaDevices.getUserMedia = function() { return Promise.reject('Blocked'); };
-            }
-            const cores = [4, 6, 8][Math.floor(Math.random() * 3)];
-            const mem = [4, 8][Math.floor(Math.random() * 2)];
-            Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
-            Object.defineProperty(navigator, 'deviceMemory', { get: () => mem });
-            Object.defineProperty(navigator, 'webdriver', { get: () => false });
-            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-            const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-            HTMLCanvasElement.prototype.toDataURL = function(type) {
-                const ctx = this.getContext('2d');
-                if (ctx) {
-                    ctx.fillStyle = 'rgba(' + Math.floor(Math.random()*255) + ',0,0,0.01)';
-                    ctx.fillRect(0, 0, 1, 1);
-                }
-                return origToDataURL.apply(this, arguments);
-            };
-        })();
-    """.trimIndent()
 
     private val autoInteractScript = """
         (function() {
@@ -153,10 +125,11 @@ class MainActivity : AppCompatActivity() {
     private val proxyPool = Executors.newCachedThreadPool()
     private val singleExecutor = Executors.newSingleThreadExecutor()
 
-    // 4 independent local bridges + 4 independent active proxies
+    // 4 independent local bridges + 4 isolated cookie jars
     private val localServerSockets = arrayOfNulls<ServerSocket>(4)
     private val localProxyPorts = IntArray(4)
     private val screenProxies = AtomicReferenceArray<ProxyItem?>(4)
+    private val screenCookies = Array(4) { ConcurrentHashMap<String, ConcurrentHashMap<String, String>>() }
     private val screenFailures = Array(4) { AtomicInteger(0) }
     private val screenSwitching = Array(4) { AtomicBoolean(false) }
 
@@ -164,6 +137,7 @@ class MainActivity : AppCompatActivity() {
     private val blockedServers: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
     @Volatile private var isScanning = false
+    @Volatile private var myRealIp = ""
     private var lastCountryCodes = "US,GB,DE"
     private var lastCountryLabel = "US/UK/DE"
 
@@ -174,6 +148,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var urlInput: EditText
     private lateinit var proxyInput: EditText
     private lateinit var autoClickCheck: CheckBox
+    private lateinit var killSwitchCheck: CheckBox
     private lateinit var statusText: TextView
     private lateinit var settingsPanel: LinearLayout
 
@@ -194,8 +169,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val titleText = TextView(this).apply {
-            text = "FarApp 4-IP VPN"
-            textSize = 18f
+            text = "FarApp Stealth 4-IP"
+            textSize = 17f
             setTextColor(Color.parseColor("#F8FAFC"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -211,11 +186,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val checkIpBtn = makeButton("Check 4 IPs", "#0EA5E9") {
-            assignDistinctProxiesForAll4Screens {
-                webViews.forEachIndexed { idx, wv ->
-                    handler.postDelayed({
-                        wv.loadUrl("https://whoer.net")
-                    }, idx * 600L)
+            assignDistinctProxiesForAll4Screens(forceSync = true) { ok ->
+                if (ok) {
+                    webViews.forEachIndexed { idx, wv ->
+                        handler.postDelayed({ wv.loadUrl("https://whoer.net") }, idx * 700L)
+                    }
                 }
             }
         }
@@ -227,7 +202,7 @@ class MainActivity : AppCompatActivity() {
         settingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = makeCardBg("#1E293B")
-            setPadding(18, 18, 18, 18)
+            setPadding(16, 16, 16, 16)
         }
 
         urlInput = EditText(this).apply {
@@ -235,15 +210,15 @@ class MainActivity : AppCompatActivity() {
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             background = makeCardBg("#0F172A")
-            setPadding(20, 14, 20, 14)
+            setPadding(18, 12, 18, 12)
             setSingleLine(true)
         }
 
         val vpnLabel = TextView(this).apply {
-            text = "4-Screen Multi-IP VPN (Har Screen par Alag Verified IP):"
+            text = "Stealth 4-IP VPN (Elite/Anonymous + Geo-Timezone Lock):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(4, 10, 4, 6)
+            setPadding(4, 8, 4, 6)
         }
 
         val countryRow = LinearLayout(this).apply {
@@ -262,12 +237,12 @@ class MainActivity : AppCompatActivity() {
         countryRow.addView(btnAll)
 
         proxyInput = EditText(this).apply {
-            hint = "Verified US/UK/DE servers (Min 4 for 4 unique IPs)"
+            hint = "Verified Anonymous US/UK/DE servers (Min 4 for 4 IPs)"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             textSize = 11f
             background = makeCardBg("#0F172A")
-            setPadding(18, 12, 18, 12)
+            setPadding(16, 10, 16, 10)
             minLines = 2
             maxLines = 3
             gravity = Gravity.TOP
@@ -276,37 +251,49 @@ class MainActivity : AppCompatActivity() {
         val optionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 8, 0, 6)
+            setPadding(0, 6, 0, 4)
         }
 
         autoClickCheck = CheckBox(this).apply {
-            text = "Auto-Scroll & Click"
+            text = "Auto-Click"
+            textSize = 11f
             setTextColor(Color.parseColor("#E2E8F0"))
             isChecked = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val clearBtn = makeButton("Clear / Phone VPN", "#475569") {
+        killSwitchCheck = CheckBox(this).apply {
+            text = "IP Kill Switch"
+            textSize = 11f
+            setTextColor(Color.parseColor("#34D399"))
+            isChecked = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val clearBtn = makeButton("Phone VPN", "#475569") {
             proxyInput.setText("")
             liveServers.clear()
             blockedServers.clear()
+            killSwitchCheck.isChecked = false
             for (i in 0 until 4) {
                 screenProxies.set(i, null)
-                screenLabels.getOrNull(i)?.text = "S${i + 1}: Direct / Phone VPN"
+                screenCookies[i].clear()
+                screenLabels.getOrNull(i)?.text = "S${i + 1}: Phone VPN Mode"
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
                 ProxyController.getInstance().clearProxyOverride(singleExecutor) {}
             }
-            statusText.text = "Cleared! Direct / Phone VPN mode active."
+            statusText.text = "Phone VPN Mode ON (Kill Switch OFF - turn on device VPN!)"
         }
 
         optionsRow.addView(autoClickCheck)
+        optionsRow.addView(killSwitchCheck)
         optionsRow.addView(clearBtn)
 
-        val startStopBtn = makeButton("START 4-IP BOT", "#3B82F6") { btn ->
+        val startStopBtn = makeButton("START STEALTH BOT", "#3B82F6") { btn ->
             if (isRunning) {
                 stopBot()
-                btn.text = "START 4-IP BOT"
+                btn.text = "START STEALTH BOT"
                 btn.background = makeCardBg("#3B82F6")
             } else {
                 startBot()
@@ -325,16 +312,16 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.addView(urlInput)
         settingsPanel.addView(vpnLabel)
         settingsPanel.addView(countryRow)
-        settingsPanel.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 8) })
+        settingsPanel.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 6) })
         settingsPanel.addView(proxyInput)
         settingsPanel.addView(optionsRow)
         settingsPanel.addView(startStopBtn)
 
         statusText = TextView(this).apply {
-            text = "Ready | Tap ALL 3 (100) then CHECK 4 IPs"
+            text = "Kill Switch ON | Tap ALL 3 (100) then CHECK 4 IPs"
             textSize = 11f
             setTextColor(Color.parseColor("#38BDF8"))
-            setPadding(8, 10, 8, 10)
+            setPadding(8, 8, 8, 8)
         }
 
         val gridLayout = GridLayout(this).apply {
@@ -353,7 +340,7 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(Color.parseColor("#1E293B"))
             }
             val ipBadge = TextView(this).apply {
-                text = "S${i + 1}: Waiting..."
+                text = "S${i + 1}: Protected (Waiting)"
                 textSize = 9f
                 setTextColor(Color.parseColor("#34D399"))
                 setBackgroundColor(Color.parseColor("#020617"))
@@ -388,6 +375,58 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootLayout)
     }
 
+    private fun buildAntiDetectScript(country: String): String {
+        val (tzName, tzOffset, langPrimary) = when (country.uppercase()) {
+            "GB" -> Triple("Europe/London", 0, "en-GB")
+            "DE" -> Triple("Europe/Berlin", -60, "de-DE")
+            else -> Triple("America/New_York", 300, "en-US")
+        }
+        return """
+        (function() {
+            if (window.__farAntiDetect) return;
+            window.__farAntiDetect = true;
+            const noop = function() { throw new Error('Disabled'); };
+            window.RTCPeerConnection = noop;
+            window.webkitRTCPeerConnection = noop;
+            window.mozRTCPeerConnection = noop;
+            window.RTCDataChannel = noop;
+            if (navigator.mediaDevices) {
+                navigator.mediaDevices.getUserMedia = function() { return Promise.reject('Blocked'); };
+            }
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition = function(s, e) { if (e) e({ code: 1, message: 'Denied' }); };
+                navigator.geolocation.watchPosition = function() { return 0; };
+            }
+            if (navigator.sendBeacon) {
+                navigator.sendBeacon = function() { return true; };
+            }
+            Date.prototype.getTimezoneOffset = function() { return $tzOffset; };
+            const origResolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+            Intl.DateTimeFormat.prototype.resolvedOptions = function() {
+                const res = origResolved.apply(this, arguments);
+                res.timeZone = '$tzName';
+                return res;
+            };
+            const cores = [4, 6, 8][Math.floor(Math.random() * 3)];
+            const mem = [4, 8][Math.floor(Math.random() * 2)];
+            Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
+            Object.defineProperty(navigator, 'deviceMemory', { get: () => mem });
+            Object.defineProperty(navigator, 'webdriver', { get: () => false });
+            Object.defineProperty(navigator, 'language', { get: () => '$langPrimary' });
+            Object.defineProperty(navigator, 'languages', { get: () => ['$langPrimary', 'en'] });
+            const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+            HTMLCanvasElement.prototype.toDataURL = function(type) {
+                const ctx = this.getContext('2d');
+                if (ctx) {
+                    ctx.fillStyle = 'rgba(' + Math.floor(Math.random()*255) + ',0,0,0.01)';
+                    ctx.fillRect(0, 0, 1, 1);
+                }
+                return origToDataURL.apply(this, arguments);
+            };
+        })();
+        """.trimIndent()
+    }
+
     private fun makeCountryBtn(label: String, hex: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
@@ -402,6 +441,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun fetchRealIpIfNeeded() {
+        if (myRealIp.isNotEmpty()) return
+        try {
+            val conn = URL("https://api.ipify.org").openConnection() as HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            myRealIp = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+        } catch (_: Exception) {}
+    }
+
     private fun fetchAndTestVpnServers(countryCodes: String, label: String, isBackgroundRefill: Boolean) {
         if (isScanning) {
             if (!isBackgroundRefill) Toast.makeText(this, "Scan already running...", Toast.LENGTH_SHORT).show()
@@ -412,17 +461,18 @@ class MainActivity : AppCompatActivity() {
         lastCountryLabel = label
         val allowedSet = countryCodes.split(",").map { it.trim().uppercase() }.toSet()
 
-        if (!isBackgroundRefill) statusText.text = "Scanning & GeoIP-verifying $label servers..."
+        if (!isBackgroundRefill) statusText.text = "Scanning Elite/Anonymous $label servers..."
 
         proxyPool.execute {
             try {
+                fetchRealIpIfNeeded()
                 val rawSet = LinkedHashSet<String>()
                 for (cc in allowedSet) {
                     val urls = listOf(
-                        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=$cc&ssl=yes&anonymity=all",
+                        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=$cc&ssl=yes&anonymity=elite,anonymous",
                         "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=$cc&ssl=all&anonymity=elite",
-                        "https://www.proxy-list.download/api/v1/get?type=https&country=$cc",
-                        "https://www.proxy-list.download/api/v1/get?type=http&country=$cc"
+                        "https://www.proxy-list.download/api/v1/get?type=https&anon=elite&country=$cc",
+                        "https://www.proxy-list.download/api/v1/get?type=https&anon=anonymous&country=$cc"
                     )
                     for (u in urls) {
                         try {
@@ -443,14 +493,14 @@ class MainActivity : AppCompatActivity() {
                 val candidates = rawSet.shuffled().take(250)
                 if (candidates.isEmpty()) {
                     runOnUiThread {
-                        if (!isBackgroundRefill) statusText.text = "No $label servers found. Try again."
+                        if (!isBackgroundRefill) statusText.text = "No anonymous $label servers found. Retry."
                         isScanning = false
                     }
                     return@execute
                 }
 
                 if (!isBackgroundRefill) {
-                    runOnUiThread { statusText.text = "GeoIP-verifying ${candidates.size} $label servers..." }
+                    runOnUiThread { statusText.text = "Anti-Leak testing ${candidates.size} $label servers..." }
                 }
 
                 val foundNow = CopyOnWriteArrayList<ProxyItem>()
@@ -462,11 +512,12 @@ class MainActivity : AppCompatActivity() {
                         try {
                             if (foundNow.size < maxServersTarget) {
                                 val parts = c.split(":")
-                                val item = ProxyItem(parts[0], parts[1].toInt())
-                                if (testProxyHttpsAndCountry(item, allowedSet)) {
-                                    foundNow.add(item)
+                                val baseItem = ProxyItem(parts[0], parts[1].toInt())
+                                val verifiedCountry = testProxyHttpsAndCountry(baseItem, allowedSet)
+                                if (verifiedCountry != null) {
+                                    foundNow.add(baseItem.copy(country = verifiedCountry))
                                     if (!isBackgroundRefill) {
-                                        runOnUiThread { statusText.text = "Verified $label IPs: ${foundNow.size} / $maxServersTarget..." }
+                                        runOnUiThread { statusText.text = "Anonymous $label IPs: ${foundNow.size} / $maxServersTarget..." }
                                     }
                                 }
                             }
@@ -493,13 +544,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
-                        statusText.text = "4-IP Pool Ready | Live: ${liveServers.size} | Blocked: ${blockedServers.size}"
+                        statusText.text = "Stealth Pool Ready | Live: ${liveServers.size} | Blocked: ${blockedServers.size}"
                         if (isRunning && !isBackgroundRefill) {
                             handler.removeCallbacksAndMessages(null)
                             handler.post(loopRunnable)
                         }
                     } else if (!isBackgroundRefill) {
-                        statusText.text = "0 real $label servers live right now. Try ALL 3 or Phone VPN."
+                        statusText.text = "0 live anonymous $label servers right now. Retry ALL 3."
                     }
                 }
             } catch (_: Exception) {
@@ -511,7 +562,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun testProxyHttpsAndCountry(proxy: ProxyItem, allowedCountries: Set<String>): Boolean {
+    // Verify HTTPS CONNECT + Real Exit Country + Reject Transparent Proxies leaking myRealIp
+    private fun testProxyHttpsAndCountry(proxy: ProxyItem, allowedCountries: Set<String>): String? {
         var s: Socket? = null
         try {
             s = Socket()
@@ -523,30 +575,38 @@ class MainActivity : AppCompatActivity() {
             out.flush()
             val buf = ByteArray(128)
             val n = s.getInputStream().read(buf)
-            if (n <= 0) return false
+            if (n <= 0) return null
             val resp = String(buf, 0, n, Charsets.ISO_8859_1)
-            if (!resp.contains("200")) return false
+            if (!resp.contains("200")) return null
         } catch (_: Exception) {
-            return false
+            return null
         } finally {
             try { s?.close() } catch (_: Exception) {}
         }
 
         val javaProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(proxy.host, proxy.port))
-        val geoUrls = listOf("http://ip-api.com/line/?fields=countryCode", "https://ipinfo.io/country")
-        for (u in geoUrls) {
-            try {
-                val conn = URL(u).openConnection(javaProxy) as HttpURLConnection
-                conn.connectTimeout = 3500
-                conn.readTimeout = 3500
-                val cc = conn.inputStream.bufferedReader().use { it.readText() }.trim().uppercase()
-                if (cc.length == 2) return cc in allowedCountries
-            } catch (_: Exception) {}
-        }
-        return false
+        try {
+            val conn = URL("http://ip-api.com/line/?fields=countryCode,query").openConnection(javaProxy) as HttpURLConnection
+            conn.connectTimeout = 3500
+            conn.readTimeout = 3500
+            val lines = conn.inputStream.bufferedReader().use { it.readText() }.trim().lines()
+            val cc = lines.getOrNull(0)?.trim()?.uppercase() ?: ""
+            val exitIp = lines.getOrNull(1)?.trim() ?: ""
+            if (myRealIp.isNotEmpty() && exitIp == myRealIp) return null
+            if (cc.length == 2) return if (cc in allowedCountries) cc else null
+        } catch (_: Exception) {}
+
+        try {
+            val conn = URL("https://ipinfo.io/country").openConnection(javaProxy) as HttpURLConnection
+            conn.connectTimeout = 3500
+            conn.readTimeout = 3500
+            val cc = conn.inputStream.bufferedReader().use { it.readText() }.trim().uppercase()
+            if (cc.length == 2 && cc in allowedCountries) return cc
+        } catch (_: Exception) {}
+
+        return null
     }
 
-    // 4 separate local bridges: port[i] tunnels strictly through screenProxies[i]
     private fun startFourLocalProxyBridges() {
         for (i in 0 until 4) {
             val slot = i
@@ -555,12 +615,21 @@ class MainActivity : AppCompatActivity() {
                     val server = ServerSocket(0)
                     localServerSockets[slot] = server
                     localProxyPorts[slot] = server.localPort
+                    if (slot == 0) lockWebViewFallbackBridge()
                     while (!server.isClosed) {
                         val client = server.accept()
                         proxyPool.execute { handleProxyClient(client, slot) }
                     }
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    private fun lockWebViewFallbackBridge() {
+        val port0 = localProxyPorts[0]
+        if (port0 > 0 && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            val cfg = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:$port0").build()
+            ProxyController.getInstance().setProxyOverride(cfg, singleExecutor) {}
         }
     }
 
@@ -574,22 +643,33 @@ class MainActivity : AppCompatActivity() {
             if (headerBytes.isEmpty()) { client.close(); return }
 
             val headerStr = String(headerBytes, Charsets.ISO_8859_1)
-            val firstLineEnd = headerStr.indexOf("\r\n")
-            if (firstLineEnd <= 0) { client.close(); return }
+            val lines = headerStr.split("\r\n")
+            if (lines.isEmpty() || lines[0].isBlank()) { client.close(); return }
 
-            val outHeader = if (!proxy.username.isNullOrEmpty() && !proxy.password.isNullOrEmpty()) {
+            val sb = StringBuilder()
+            sb.append(lines[0]).append("\r\n")
+            if (!proxy.username.isNullOrEmpty() && !proxy.password.isNullOrEmpty()) {
                 val cred = "${proxy.username}:${proxy.password}"
                 val b64 = Base64.encodeToString(cred.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-                headerStr.substring(0, firstLineEnd + 2) +
-                    "Proxy-Authorization: Basic $b64\r\n" +
-                    headerStr.substring(firstLineEnd + 2)
-            } else {
-                headerStr
+                sb.append("Proxy-Authorization: Basic ").append(b64).append("\r\n")
             }
+            for (i in 1 until lines.size) {
+                val ln = lines[i]
+                if (ln.isEmpty()) break
+                val lower = ln.lowercase()
+                if (lower.startsWith("x-requested-with:") ||
+                    lower.startsWith("x-forwarded-for:") ||
+                    lower.startsWith("x-real-ip:") ||
+                    lower.startsWith("via:") ||
+                    lower.startsWith("proxy-authorization:")
+                ) continue
+                sb.append(ln).append("\r\n")
+            }
+            sb.append("\r\n")
 
             upstream = Socket()
             try {
-                upstream.connect(InetSocketAddress(proxy.host, proxy.port), 10000)
+                upstream.connect(InetSocketAddress(proxy.host, proxy.port), 9000)
             } catch (_: Exception) {
                 reportScreenServerBlocked(slot, "Connect Fail")
                 return
@@ -597,7 +677,7 @@ class MainActivity : AppCompatActivity() {
             upstream.soTimeout = 15000
 
             val upOut = upstream.getOutputStream()
-            upOut.write(outHeader.toByteArray(Charsets.ISO_8859_1))
+            upOut.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
             upOut.flush()
 
             val upIn = upstream.getInputStream()
@@ -613,11 +693,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Per-screen HTTP/HTTPS request routing through its own unique local bridge port
+    private fun getBaseDomain(host: String): String {
+        val clean = host.lowercase().trim()
+        if (clean.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))) return clean
+        val parts = clean.split(".")
+        return if (parts.size >= 2) "${parts[parts.size - 2]}.${parts[parts.size - 1]}" else clean
+    }
+
+    private fun acceptLangForCountry(country: String): String = when (country.uppercase()) {
+        "GB" -> "en-GB,en;q=0.9"
+        "DE" -> "de-DE,de;q=0.9,en;q=0.8"
+        else -> "en-US,en;q=0.9"
+    }
+
+    private fun killSwitchResponse(msg: String): WebResourceResponse {
+        val html = "<html><body style='background:#0F172A;color:#34D399;font-family:sans-serif;padding:12px;font-size:12px;'>$msg</body></html>"
+        return WebResourceResponse("text/html", "utf-8", 503, "Service Unavailable", emptyMap(), ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)))
+    }
+
+    // Per-screen stealth routing: isolated cookies, gzip, fast asset timeouts, zero header leak
     private fun fetchViaScreenProxy(slot: Int, request: WebResourceRequest): WebResourceResponse? {
-        val proxy = screenProxies.get(slot) ?: return null
+        val proxy = screenProxies.get(slot)
+        if (proxy == null) {
+            return if (killSwitchCheck.isChecked) {
+                if (request.isForMainFrame) killSwitchResponse("Kill Switch Active: Real IP Protected. Scan ALL 3 first.")
+                else WebResourceResponse("text/plain", "utf-8", 503, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            } else null
+        }
+
         val port = localProxyPorts[slot]
-        if (port <= 0) return null
+        if (port <= 0) {
+            return if (killSwitchCheck.isChecked) killSwitchResponse("Bridge starting...") else null
+        }
         val initialUrl = request.url?.toString() ?: return null
         if (!initialUrl.startsWith("http://") && !initialUrl.startsWith("https://")) return null
         if (!request.method.equals("GET", ignoreCase = true)) return null
@@ -625,48 +732,84 @@ class MainActivity : AppCompatActivity() {
         var currentUrl = initialUrl
         var redirects = 0
         val localProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        val isMain = request.isForMainFrame
 
         while (redirects < 5) {
             var conn: HttpURLConnection? = null
             try {
-                conn = URL(currentUrl).openConnection(localProxy) as HttpURLConnection
+                val urlObj = URL(currentUrl)
+                val domain = getBaseDomain(urlObj.host)
+                conn = urlObj.openConnection(localProxy) as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.instanceFollowRedirects = false
-                conn.connectTimeout = 12000
-                conn.readTimeout = 15000
+                conn.connectTimeout = if (isMain) 9000 else 3500
+                conn.readTimeout = if (isMain) 12000 else 4500
 
                 request.requestHeaders?.forEach { (k, v) ->
                     val lk = k.lowercase()
-                    if (lk != "host" && lk != "accept-encoding" && lk != "connection") {
+                    if (lk != "host" &&
+                        lk != "accept-encoding" &&
+                        lk != "connection" &&
+                        lk != "cookie" &&
+                        lk != "x-requested-with" &&
+                        lk != "x-forwarded-for" &&
+                        lk != "via" &&
+                        lk != "x-real-ip" &&
+                        lk != "accept-language"
+                    ) {
                         conn.setRequestProperty(k, v)
                     }
                 }
-                conn.setRequestProperty("Accept-Encoding", "identity")
+                conn.setRequestProperty("Accept-Encoding", "gzip")
+                conn.setRequestProperty("Accept-Language", acceptLangForCountry(proxy.country))
+
+                // Attach isolated cookies for this screen only
+                val jar = screenCookies[slot][domain]
+                if (!jar.isNullOrEmpty()) {
+                    conn.setRequestProperty("Cookie", jar.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                }
 
                 val code = conn.responseCode
+
+                // Save Set-Cookie into isolated per-screen jar
+                conn.headerFields?.forEach { (k, v) ->
+                    if (k != null && k.equals("set-cookie", ignoreCase = true) && !v.isNullOrEmpty()) {
+                        val domainJar = screenCookies[slot].getOrPut(domain) { ConcurrentHashMap() }
+                        v.forEach { rawCookie ->
+                            val pair = rawCookie.substringBefore(";").trim()
+                            val eq = pair.indexOf('=')
+                            if (eq > 0) {
+                                val cName = pair.substring(0, eq).trim()
+                                val cVal = pair.substring(eq + 1).trim()
+                                if (cName.isNotEmpty()) domainJar[cName] = cVal
+                            }
+                        }
+                    }
+                }
+
+                // Detect block HTTP codes on main frame
+                if (isMain && (code == 402 || code == 403 || code == 407 || code == 429)) {
+                    conn.disconnect()
+                    reportScreenServerBlocked(slot, "HTTP $code")
+                    return killSwitchResponse("Proxy ${proxy.hostPort} returned HTTP $code, switching...")
+                }
+
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location")
                     conn.disconnect()
                     if (!loc.isNullOrBlank()) {
-                        val nextUrl = URL(URL(currentUrl), loc).toString()
-                        if (request.isForMainFrame) {
+                        val nextUrl = URL(urlObj, loc).toString()
+                        if (isMain) {
                             val escaped = nextUrl.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\u003c")
                             val html = "<html><head><script>window.location.replace(\"$escaped\");</script></head><body></body></html>"
-                            return WebResourceResponse(
-                                "text/html",
-                                "utf-8",
-                                200,
-                                "OK",
-                                mapOf("Cache-Control" to "no-store"),
-                                ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
-                            )
+                            return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)))
                         } else {
                             currentUrl = nextUrl
                             redirects++
                             continue
                         }
                     }
-                    return null
+                    return killSwitchResponse("Redirect failed")
                 }
 
                 val rawCt = conn.contentType ?: "text/html; charset=utf-8"
@@ -679,7 +822,7 @@ class MainActivity : AppCompatActivity() {
                 conn.headerFields?.forEach { (k, v) ->
                     if (k != null && !v.isNullOrEmpty()) {
                         val lk = k.lowercase()
-                        if (lk != "transfer-encoding" && lk != "content-encoding" && lk != "content-length") {
+                        if (lk != "transfer-encoding" && lk != "content-encoding" && lk != "content-length" && lk != "set-cookie") {
                             respHeaders[k] = v.joinToString(", ")
                         }
                     }
@@ -688,16 +831,11 @@ class MainActivity : AppCompatActivity() {
                 val safeCode = if (code in 100..299 || code in 400..599) code else 200
                 val safeReason = conn.responseMessage?.takeIf { it.isNotBlank() && it.all { ch -> ch.code in 32..126 } } ?: "OK"
 
-                val rawStream = if (code >= 400) {
-                    conn.errorStream ?: ByteArrayInputStream(ByteArray(0))
-                } else {
-                    conn.inputStream
-                }
+                val rawStream = if (code >= 400) (conn.errorStream ?: ByteArrayInputStream(ByteArray(0))) else conn.inputStream
                 val decodedStream: InputStream = if (conn.contentEncoding?.equals("gzip", ignoreCase = true) == true) {
                     GZIPInputStream(rawStream)
-                } else {
-                    rawStream
-                }
+                } else rawStream
+
                 val activeConn = conn
                 val wrappedStream = object : FilterInputStream(decodedStream) {
                     override fun close() {
@@ -707,22 +845,14 @@ class MainActivity : AppCompatActivity() {
                 return WebResourceResponse(mimeType, encoding, safeCode, safeReason, respHeaders, wrappedStream)
             } catch (_: Exception) {
                 try { conn?.disconnect() } catch (_: Exception) {}
-                if (request.isForMainFrame) {
-                    reportScreenServerBlocked(slot, "Proxy Timeout")
-                    val errHtml = "<html><body style='background:#0F172A;color:#94A3B8;font-family:sans-serif;padding:12px;'>Proxy ${proxy.hostPort} slow, auto-switching...</body></html>"
-                    return WebResourceResponse(
-                        "text/html",
-                        "utf-8",
-                        502,
-                        "Bad Gateway",
-                        emptyMap(),
-                        ByteArrayInputStream(errHtml.toByteArray(Charsets.UTF_8))
-                    )
+                if (isMain) {
+                    reportScreenServerBlocked(slot, "Timeout")
+                    return killSwitchResponse("Proxy ${proxy.hostPort} slow, auto-switching...")
                 }
-                return WebResourceResponse("text/plain", "utf-8", 502, "Bad Gateway", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                return WebResourceResponse("text/plain", "utf-8", 502, "Timeout", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             }
         }
-        return null
+        return killSwitchResponse("Too many redirects")
     }
 
     private fun reportScreenServerBlocked(slot: Int, reason: String) {
@@ -733,79 +863,89 @@ class MainActivity : AppCompatActivity() {
 
         screenFailures[slot].set(0)
         blockedServers.add(bad.hostPort)
-        liveServers.removeAll { it.hostPort == bad.hostPort }
+        // Thread-safe removal on CopyOnWriteArrayList
+        val matches = liveServers.filter { it.hostPort == bad.hostPort }
+        matches.forEach { liveServers.remove(it) }
 
         runOnUiThread {
-            proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
-            statusText.text = "S${slot + 1} Blocked (${bad.hostPort}: $reason) -> Switching | Live: ${liveServers.size}"
+            val snap = liveServers.toList()
+            proxyInput.setText(snap.joinToString("\n") { it.toLine() })
+            statusText.text = "S${slot + 1} Blocked (${bad.hostPort}: $reason) -> Switching | Live: ${snap.size}"
 
-            if (liveServers.size < 6 && !isScanning) {
+            if (snap.size < 6 && !isScanning) {
                 fetchAndTestVpnServers(lastCountryCodes, lastCountryLabel, true)
             }
 
-            val next = pickUnusedProxyForSlot(slot)
+            val next = pickUnusedProxyForSlot(slot, snap)
             if (next != null) {
                 screenProxies.set(slot, next)
-                screenLabels[slot].text = "S${slot + 1}: ${next.hostPort}"
+                screenCookies[slot].clear()
+                screenLabels[slot].text = "S${slot + 1} [${next.country}]: ${next.hostPort}"
                 screenSwitching[slot].set(false)
                 val targetUrl = normalizeUrl(urlInput.text.toString())
-                if (targetUrl.isNotBlank() && isRunning) {
-                    loadSingleScreen(slot, targetUrl)
-                }
+                if (targetUrl.isNotBlank() && isRunning) loadSingleScreen(slot, targetUrl)
             } else {
+                screenProxies.set(slot, null)
+                screenCookies[slot].clear()
+                screenLabels[slot].text = "S${slot + 1}: Kill Switch (Rescanning)"
                 screenSwitching[slot].set(false)
-                statusText.text = "Pool empty! Scanning fresh $lastCountryLabel servers..."
+                statusText.text = "Pool empty! Scanning fresh anonymous $lastCountryLabel servers..."
                 fetchAndTestVpnServers(lastCountryCodes, lastCountryLabel, false)
             }
         }
     }
 
-    private fun pickUnusedProxyForSlot(slot: Int): ProxyItem? {
-        if (liveServers.isEmpty()) return null
+    private fun pickUnusedProxyForSlot(slot: Int, snap: List<ProxyItem>): ProxyItem? {
+        if (snap.isEmpty()) return null
         val inUse = (0 until 4).filter { it != slot }.mapNotNull { screenProxies.get(it)?.hostPort }.toSet()
-        val unused = liveServers.firstOrNull { it.hostPort !in inUse }
-        return unused ?: liveServers[currentProxyIndex++ % liveServers.size]
+        val unused = snap.firstOrNull { it.hostPort !in inUse }
+        return unused ?: snap[Math.abs(currentProxyIndex++) % snap.size]
     }
 
-    private fun assignDistinctProxiesForAll4Screens(onReady: () -> Unit) {
-        if (liveServers.isEmpty()) syncProxiesFromInput()
-        if (liveServers.isEmpty()) {
+    private fun assignDistinctProxiesForAll4Screens(forceSync: Boolean, onReady: (Boolean) -> Unit) {
+        if (forceSync || liveServers.isEmpty()) syncProxiesFromInput()
+        val snap = liveServers.toList()
+        if (snap.isEmpty()) {
             for (i in 0 until 4) {
                 screenProxies.set(i, null)
-                screenLabels[i].text = "S${i + 1}: Direct / Phone VPN"
+                screenCookies[i].clear()
+                screenLabels[i].text = if (killSwitchCheck.isChecked) "S${i + 1}: Kill Switch ON" else "S${i + 1}: Phone VPN"
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-                ProxyController.getInstance().clearProxyOverride(singleExecutor) {
-                    runOnUiThread { onReady() }
-                }
+            if (killSwitchCheck.isChecked) {
+                lockWebViewFallbackBridge()
+                statusText.text = "Kill Switch Blocked! Pehle ALL 3 scan karo ya proxies paste karo."
+                Toast.makeText(this, "Kill Switch ON: Pehle proxies scan/paste karo!", Toast.LENGTH_SHORT).show()
+                onReady(false)
             } else {
-                onReady()
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                    ProxyController.getInstance().clearProxyOverride(singleExecutor) {
+                        runOnUiThread { onReady(true) }
+                    }
+                } else onReady(true)
             }
             return
         }
 
-        val size = liveServers.size
+        val size = snap.size
         for (i in 0 until 4) {
-            val p = liveServers[(currentProxyIndex + i) % size]
+            val p = snap[(Math.abs(currentProxyIndex) + i) % size]
             screenProxies.set(i, p)
+            screenCookies[i].clear()
             screenFailures[i].set(0)
-            screenLabels[i].text = "S${i + 1}: ${p.hostPort}"
+            screenLabels[i].text = "S${i + 1} [${p.country}]: ${p.hostPort}"
         }
-        currentProxyIndex = (currentProxyIndex + 4) % size
+        currentProxyIndex = (Math.abs(currentProxyIndex) + 4) % size
 
-        // Keep WebView fallback (POST/non-GET) proxied via Slot 0 so real IP never leaks
         if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) && localProxyPorts[0] > 0) {
-            val proxyConfig = ProxyConfig.Builder()
-                .addProxyRule("http://127.0.0.1:${localProxyPorts[0]}")
-                .build()
+            val proxyConfig = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${localProxyPorts[0]}").build()
             ProxyController.getInstance().setProxyOverride(proxyConfig, singleExecutor) {
                 runOnUiThread {
-                    statusText.text = "4 Unique IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
-                    onReady()
+                    statusText.text = "4 Stealth IPs Active | Live: $size | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
+                    onReady(true)
                 }
             }
         } else {
-            runOnUiThread { onReady() }
+            runOnUiThread { onReady(true) }
         }
     }
 
@@ -852,27 +992,27 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             setTextColor(Color.WHITE)
             background = makeCardBg(hex)
-            setPadding(20, 10, 20, 10)
+            setPadding(18, 10, 18, 10)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = 8 }
+            ).apply { marginStart = 6 }
             setOnClickListener { onClick(this) }
         }
     }
 
     private fun syncProxiesFromInput() {
+        val existingCountries = liveServers.associate { it.hostPort to it.country }
         val list = proxyInput.text.toString().lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() && it.contains(":") }
             .mapNotNull { line ->
                 val parts = line.split(":")
                 val port = parts.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
-                if (parts.size >= 4) {
-                    ProxyItem(parts[0], port, parts[2], parts[3])
-                } else {
-                    ProxyItem(parts[0], port)
-                }
+                val hp = "${parts[0]}:$port"
+                val cc = existingCountries[hp] ?: "US"
+                if (parts.size >= 4) ProxyItem(parts[0], port, parts[2], parts[3], cc)
+                else ProxyItem(parts[0], port, country = cc)
             }
         liveServers.clear()
         liveServers.addAll(list)
@@ -902,7 +1042,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    view?.evaluateJavascript(antiDetectScript, null)
+                    val cc = screenProxies.get(slot)?.country ?: "US"
+                    view?.evaluateJavascript(buildAntiDetectScript(cc), null)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -931,6 +1072,7 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
         WebStorage.getInstance().deleteAllData()
+        for (i in 0 until 4) screenCookies[i].clear()
         webViews.forEach { wv ->
             wv.clearCache(true)
             wv.clearHistory()
@@ -940,10 +1082,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadSingleScreen(slot: Int, url: String) {
         val wv = webViews.getOrNull(slot) ?: return
+        val cc = screenProxies.get(slot)?.country ?: "US"
         wv.settings.userAgentString = userAgents.random()
         val headers = mapOf(
             "Referer" to referers.random(),
-            "Accept-Language" to "en-US,en;q=0.9"
+            "Accept-Language" to acceptLangForCountry(cc)
         )
         wv.loadUrl(url, headers)
     }
@@ -959,14 +1102,12 @@ class MainActivity : AppCompatActivity() {
             }
             val targetUrl = normalizeUrl(rawUrl)
 
-            if (liveServers.isEmpty()) syncProxiesFromInput()
-
-            if (liveServers.isNotEmpty() && cycleCount % cyclesPerRotation == 0) {
-                assignDistinctProxiesForAll4Screens {
-                    executeStaggeredCycle(targetUrl)
+            if (cycleCount % cyclesPerRotation == 0) {
+                assignDistinctProxiesForAll4Screens(forceSync = false) { ok ->
+                    if (ok && isRunning) executeStaggeredCycle(targetUrl)
                 }
             } else {
-                statusText.text = "4 Unique IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
+                statusText.text = "4 Stealth IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
                 executeStaggeredCycle(targetUrl)
             }
 
@@ -995,6 +1136,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         syncProxiesFromInput()
+        if (liveServers.isEmpty() && killSwitchCheck.isChecked) {
+            Toast.makeText(this, "Kill Switch ON: Pehle ALL 3 scan karo ya proxies paste karo!", Toast.LENGTH_SHORT).show()
+            return
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isRunning = true
         cycleCount = 0
