@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
     private val reloadIntervalMs = 45000L
     private val cyclesPerRotation = 4
     private val maxServersTarget = 100
+    private val tier1Countries = "US,GB,DE,CA,AU,FR,NL,SE,CH"
 
     private val webViews = mutableListOf<WebView>()
     private val screenLabels = mutableListOf<TextView>()
@@ -125,7 +126,6 @@ class MainActivity : AppCompatActivity() {
     private val proxyPool = Executors.newCachedThreadPool()
     private val singleExecutor = Executors.newSingleThreadExecutor()
 
-    // 4 independent local bridges + 4 isolated cookie jars
     private val localServerSockets = arrayOfNulls<ServerSocket>(4)
     private val localProxyPorts = IntArray(4)
     private val screenProxies = AtomicReferenceArray<ProxyItem?>(4)
@@ -138,8 +138,8 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile private var isScanning = false
     @Volatile private var myRealIp = ""
-    private var lastCountryCodes = "US,GB,DE"
-    private var lastCountryLabel = "US/UK/DE"
+    private var lastCountryCodes = tier1Countries
+    private var lastCountryLabel = "Tier-1"
 
     private var isRunning = false
     private var cycleCount = 0
@@ -169,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val titleText = TextView(this).apply {
-            text = "FarApp Stealth 4-IP"
+            text = "FarApp Tier-1 4-IP"
             textSize = 17f
             setTextColor(Color.parseColor("#F8FAFC"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -215,7 +215,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val vpnLabel = TextView(this).apply {
-            text = "Stealth 4-IP VPN (Elite/Anonymous + Geo-Timezone Lock):"
+            text = "Tier-1 Locked VPN (US, GB, DE, CA, AU, FR, NL, SE, CH):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(4, 8, 4, 6)
@@ -229,15 +229,15 @@ class MainActivity : AppCompatActivity() {
         val btnUS = makeCountryBtn("USA", "#2563EB") { fetchAndTestVpnServers("US", "USA", false) }
         val btnUK = makeCountryBtn("UK", "#7C3AED") { fetchAndTestVpnServers("GB", "UK", false) }
         val btnDE = makeCountryBtn("DE", "#D97706") { fetchAndTestVpnServers("DE", "Germany", false) }
-        val btnAll = makeCountryBtn("ALL 3 (100)", "#10B981") { fetchAndTestVpnServers("US,GB,DE", "US/UK/DE", false) }
+        val btnTier1 = makeCountryBtn("TIER-1 (100)", "#10B981") { fetchAndTestVpnServers(tier1Countries, "Tier-1", false) }
 
         countryRow.addView(btnUS)
         countryRow.addView(btnUK)
         countryRow.addView(btnDE)
-        countryRow.addView(btnAll)
+        countryRow.addView(btnTier1)
 
         proxyInput = EditText(this).apply {
-            hint = "Verified Anonymous US/UK/DE servers (Min 4 for 4 IPs)"
+            hint = "Verified Tier-1 servers (Min 4 for 4 IPs)"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             textSize = 11f
@@ -290,10 +290,10 @@ class MainActivity : AppCompatActivity() {
         optionsRow.addView(killSwitchCheck)
         optionsRow.addView(clearBtn)
 
-        val startStopBtn = makeButton("START STEALTH BOT", "#3B82F6") { btn ->
+        val startStopBtn = makeButton("START TIER-1 BOT", "#3B82F6") { btn ->
             if (isRunning) {
                 stopBot()
-                btn.text = "START STEALTH BOT"
+                btn.text = "START TIER-1 BOT"
                 btn.background = makeCardBg("#3B82F6")
             } else {
                 startBot()
@@ -318,7 +318,7 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.addView(startStopBtn)
 
         statusText = TextView(this).apply {
-            text = "Kill Switch ON | Tap ALL 3 (100) then CHECK 4 IPs"
+            text = "Kill Switch ON | Tap TIER-1 (100) then CHECK 4 IPs"
             textSize = 11f
             setTextColor(Color.parseColor("#38BDF8"))
             setPadding(8, 8, 8, 8)
@@ -379,6 +379,12 @@ class MainActivity : AppCompatActivity() {
         val (tzName, tzOffset, langPrimary) = when (country.uppercase()) {
             "GB" -> Triple("Europe/London", 0, "en-GB")
             "DE" -> Triple("Europe/Berlin", -60, "de-DE")
+            "CA" -> Triple("America/Toronto", 300, "en-CA")
+            "AU" -> Triple("Australia/Sydney", -600, "en-AU")
+            "FR" -> Triple("Europe/Paris", -60, "fr-FR")
+            "NL" -> Triple("Europe/Amsterdam", -60, "nl-NL")
+            "SE" -> Triple("Europe/Stockholm", -60, "sv-SE")
+            "CH" -> Triple("Europe/Zurich", -60, "de-CH")
             else -> Triple("America/New_York", 300, "en-US")
         }
         return """
@@ -459,9 +465,9 @@ class MainActivity : AppCompatActivity() {
         isScanning = true
         lastCountryCodes = countryCodes
         lastCountryLabel = label
-        val allowedSet = countryCodes.split(",").map { it.trim().uppercase() }.toSet()
+        val allowedSet = countryCodes.split(",").map { it.trim().uppercase() }.filter { it in tier1Countries.split(",") }.toSet()
 
-        if (!isBackgroundRefill) statusText.text = "Scanning Elite/Anonymous $label servers..."
+        if (!isBackgroundRefill) statusText.text = "Scanning Tier-1 $label servers..."
 
         proxyPool.execute {
             try {
@@ -493,14 +499,14 @@ class MainActivity : AppCompatActivity() {
                 val candidates = rawSet.shuffled().take(250)
                 if (candidates.isEmpty()) {
                     runOnUiThread {
-                        if (!isBackgroundRefill) statusText.text = "No anonymous $label servers found. Retry."
+                        if (!isBackgroundRefill) statusText.text = "No Tier-1 $label servers found. Retry."
                         isScanning = false
                     }
                     return@execute
                 }
 
                 if (!isBackgroundRefill) {
-                    runOnUiThread { statusText.text = "Anti-Leak testing ${candidates.size} $label servers..." }
+                    runOnUiThread { statusText.text = "GeoIP-verifying ${candidates.size} Tier-1 servers..." }
                 }
 
                 val foundNow = CopyOnWriteArrayList<ProxyItem>()
@@ -517,7 +523,7 @@ class MainActivity : AppCompatActivity() {
                                 if (verifiedCountry != null) {
                                     foundNow.add(baseItem.copy(country = verifiedCountry))
                                     if (!isBackgroundRefill) {
-                                        runOnUiThread { statusText.text = "Anonymous $label IPs: ${foundNow.size} / $maxServersTarget..." }
+                                        runOnUiThread { statusText.text = "Tier-1 IPs: ${foundNow.size} /$maxServersTarget..." }
                                     }
                                 }
                             }
@@ -544,13 +550,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
-                        statusText.text = "Stealth Pool Ready | Live: ${liveServers.size} | Blocked: ${blockedServers.size}"
+                        statusText.text = "Tier-1 Pool Ready | Live: ${liveServers.size} \vert{} Blocked:${blockedServers.size}"
                         if (isRunning && !isBackgroundRefill) {
                             handler.removeCallbacksAndMessages(null)
                             handler.post(loopRunnable)
                         }
                     } else if (!isBackgroundRefill) {
-                        statusText.text = "0 live anonymous $label servers right now. Retry ALL 3."
+                        statusText.text = "0 live Tier-1 $label servers right now. Retry TIER-1."
                     }
                 }
             } catch (_: Exception) {
@@ -562,7 +568,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Verify HTTPS CONNECT + Real Exit Country + Reject Transparent Proxies leaking myRealIp
     private fun testProxyHttpsAndCountry(proxy: ProxyItem, allowedCountries: Set<String>): String? {
         var s: Socket? = null
         try {
@@ -703,6 +708,12 @@ class MainActivity : AppCompatActivity() {
     private fun acceptLangForCountry(country: String): String = when (country.uppercase()) {
         "GB" -> "en-GB,en;q=0.9"
         "DE" -> "de-DE,de;q=0.9,en;q=0.8"
+        "CA" -> "en-CA,en;q=0.9"
+        "AU" -> "en-AU,en;q=0.9"
+        "FR" -> "fr-FR,fr;q=0.9,en;q=0.8"
+        "NL" -> "nl-NL,nl;q=0.9,en;q=0.8"
+        "SE" -> "sv-SE,sv;q=0.9,en;q=0.8"
+        "CH" -> "de-CH,de;q=0.9,en;q=0.8"
         else -> "en-US,en;q=0.9"
     }
 
@@ -711,12 +722,11 @@ class MainActivity : AppCompatActivity() {
         return WebResourceResponse("text/html", "utf-8", 503, "Service Unavailable", emptyMap(), ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)))
     }
 
-    // Per-screen stealth routing: isolated cookies, gzip, fast asset timeouts, zero header leak
     private fun fetchViaScreenProxy(slot: Int, request: WebResourceRequest): WebResourceResponse? {
         val proxy = screenProxies.get(slot)
         if (proxy == null) {
             return if (killSwitchCheck.isChecked) {
-                if (request.isForMainFrame) killSwitchResponse("Kill Switch Active: Real IP Protected. Scan ALL 3 first.")
+                if (request.isForMainFrame) killSwitchResponse("Kill Switch Active: Real IP Protected. Scan TIER-1 first.")
                 else WebResourceResponse("text/plain", "utf-8", 503, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             } else null
         }
@@ -763,7 +773,6 @@ class MainActivity : AppCompatActivity() {
                 conn.setRequestProperty("Accept-Encoding", "gzip")
                 conn.setRequestProperty("Accept-Language", acceptLangForCountry(proxy.country))
 
-                // Attach isolated cookies for this screen only
                 val jar = screenCookies[slot][domain]
                 if (!jar.isNullOrEmpty()) {
                     conn.setRequestProperty("Cookie", jar.entries.joinToString("; ") { "${it.key}=${it.value}" })
@@ -771,7 +780,6 @@ class MainActivity : AppCompatActivity() {
 
                 val code = conn.responseCode
 
-                // Save Set-Cookie into isolated per-screen jar
                 conn.headerFields?.forEach { (k, v) ->
                     if (k != null && k.equals("set-cookie", ignoreCase = true) && !v.isNullOrEmpty()) {
                         val domainJar = screenCookies[slot].getOrPut(domain) { ConcurrentHashMap() }
@@ -787,8 +795,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // Detect block HTTP codes on main frame
-                if (isMain && (code == 402 || code == 403 || code == 407 || code == 429)) {
+                if (isMain && (code == 402 || code == 407)) {
                     conn.disconnect()
                     reportScreenServerBlocked(slot, "HTTP $code")
                     return killSwitchResponse("Proxy ${proxy.hostPort} returned HTTP $code, switching...")
@@ -863,7 +870,6 @@ class MainActivity : AppCompatActivity() {
 
         screenFailures[slot].set(0)
         blockedServers.add(bad.hostPort)
-        // Thread-safe removal on CopyOnWriteArrayList
         val matches = liveServers.filter { it.hostPort == bad.hostPort }
         matches.forEach { liveServers.remove(it) }
 
@@ -889,7 +895,7 @@ class MainActivity : AppCompatActivity() {
                 screenCookies[slot].clear()
                 screenLabels[slot].text = "S${slot + 1}: Kill Switch (Rescanning)"
                 screenSwitching[slot].set(false)
-                statusText.text = "Pool empty! Scanning fresh anonymous $lastCountryLabel servers..."
+                statusText.text = "Pool empty! Scanning fresh Tier-1 $lastCountryLabel servers..."
                 fetchAndTestVpnServers(lastCountryCodes, lastCountryLabel, false)
             }
         }
@@ -913,7 +919,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (killSwitchCheck.isChecked) {
                 lockWebViewFallbackBridge()
-                statusText.text = "Kill Switch Blocked! Pehle ALL 3 scan karo ya proxies paste karo."
+                statusText.text = "Kill Switch Blocked! Pehle TIER-1 scan karo ya proxies paste karo."
                 Toast.makeText(this, "Kill Switch ON: Pehle proxies scan/paste karo!", Toast.LENGTH_SHORT).show()
                 onReady(false)
             } else {
@@ -940,7 +946,7 @@ class MainActivity : AppCompatActivity() {
             val proxyConfig = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${localProxyPorts[0]}").build()
             ProxyController.getInstance().setProxyOverride(proxyConfig, singleExecutor) {
                 runOnUiThread {
-                    statusText.text = "4 Stealth IPs Active | Live: $size | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
+                    statusText.text = "4 Tier-1 IPs Active | Live: $size | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
                     onReady(true)
                 }
             }
@@ -1049,8 +1055,8 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val title = view?.title?.lowercase() ?: ""
-                    if (isRunning && (title.contains("access denied") || title.contains("403 forbidden") || title.contains("attention required") || title.contains("just a moment"))) {
-                        reportScreenServerBlocked(slot, "Site Blocked")
+                    if (isRunning && (title.contains("attention required") || title.contains("just a moment"))) {
+                        reportScreenServerBlocked(slot, "Challenge")
                         return
                     }
                     if (isRunning && autoClickCheck.isChecked && url != null && !url.contains("whoer.net")) {
@@ -1107,7 +1113,7 @@ class MainActivity : AppCompatActivity() {
                     if (ok && isRunning) executeStaggeredCycle(targetUrl)
                 }
             } else {
-                statusText.text = "4 Stealth IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
+                statusText.text = "4 Tier-1 IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
                 executeStaggeredCycle(targetUrl)
             }
 
@@ -1137,7 +1143,7 @@ class MainActivity : AppCompatActivity() {
         }
         syncProxiesFromInput()
         if (liveServers.isEmpty() && killSwitchCheck.isChecked) {
-            Toast.makeText(this, "Kill Switch ON: Pehle ALL 3 scan karo ya proxies paste karo!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Kill Switch ON: Pehle TIER-1 scan karo ya proxies paste karo!", Toast.LENGTH_SHORT).show()
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
