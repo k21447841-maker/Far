@@ -549,7 +549,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
-                        statusText.text = "$label Pool Ready | Live: ${liveServers.size} \vert{} Blocked:${blockedServers.size}"
+                        statusText.text = "$label Pool Ready | Live: ${liveServers.size} | Blocked:${blockedServers.size}"
                         if (isRunning && !isBackgroundRefill) {
                             handler.removeCallbacksAndMessages(null)
                             handler.post(loopRunnable)
