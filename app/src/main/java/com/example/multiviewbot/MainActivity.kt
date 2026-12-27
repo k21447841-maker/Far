@@ -69,8 +69,8 @@ data class ProxyItem(
 
 class MainActivity : AppCompatActivity() {
 
-    private val tier1Set: Set<String> = setOf("US", "GB", "DE", "CA", "AU", "FR", "NL", "SE", "CH")
-    private val tier1Countries = "US,GB,DE,CA,AU,FR,NL,SE,CH"
+    private val tier1Set: Set<String> = setOf("US", "AU", "DE")
+    private val tier1Countries = "US,AU,DE"
 
     private val userAgents = listOf(
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36",
@@ -141,7 +141,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var isScanning = false
     @Volatile private var myRealIp = ""
     private var lastCountryCodes = tier1Countries
-    private var lastCountryLabel = "Tier-1"
+    private var lastCountryLabel = "US/AU/DE"
 
     private var isRunning = false
     private var cycleCount = 0
@@ -171,7 +171,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val titleText = TextView(this).apply {
-            text = "FarApp Tier-1 4-IP"
+            text = "FarApp US/AU/DE 4-IP"
             textSize = 17f
             setTextColor(Color.parseColor("#F8FAFC"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -217,7 +217,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val vpnLabel = TextView(this).apply {
-            text = "Tier-1 Locked VPN (US, GB, DE, CA, AU, FR, NL, SE, CH):"
+            text = "Locked Pool (US, AU, Germany):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(4, 8, 4, 6)
@@ -229,17 +229,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnUS = makeCountryBtn("USA", "#2563EB") { fetchAndTestVpnServers("US", "USA", false) }
-        val btnUK = makeCountryBtn("UK", "#7C3AED") { fetchAndTestVpnServers("GB", "UK", false) }
+        val btnAU = makeCountryBtn("AU", "#7C3AED") { fetchAndTestVpnServers("AU", "Australia", false) }
         val btnDE = makeCountryBtn("DE", "#D97706") { fetchAndTestVpnServers("DE", "Germany", false) }
-        val btnTier1 = makeCountryBtn("TIER-1 (100)", "#10B981") { fetchAndTestVpnServers(tier1Countries, "Tier-1", false) }
+        val btnAll = makeCountryBtn("ALL 3 (100)", "#10B981") { fetchAndTestVpnServers(tier1Countries, "US/AU/DE", false) }
 
         countryRow.addView(btnUS)
-        countryRow.addView(btnUK)
+        countryRow.addView(btnAU)
         countryRow.addView(btnDE)
-        countryRow.addView(btnTier1)
+        countryRow.addView(btnAll)
 
         proxyInput = EditText(this).apply {
-            hint = "Verified Tier-1 servers (Min 4 for 4 IPs)"
+            hint = "Verified US/AU/DE servers (Min 4 for 4 IPs)"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             textSize = 11f
@@ -292,10 +292,10 @@ class MainActivity : AppCompatActivity() {
         optionsRow.addView(killSwitchCheck)
         optionsRow.addView(clearBtn)
 
-        val startStopBtn = makeButton("START TIER-1 BOT", "#3B82F6") { btn ->
+        val startStopBtn = makeButton("START US/AU/DE BOT", "#3B82F6") { btn ->
             if (isRunning) {
                 stopBot()
-                btn.text = "START TIER-1 BOT"
+                btn.text = "START US/AU/DE BOT"
                 btn.background = makeCardBg("#3B82F6")
             } else {
                 startBot()
@@ -320,7 +320,7 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.addView(startStopBtn)
 
         statusText = TextView(this).apply {
-            text = "Kill Switch ON | TIER-1 (100) scan karke CHECK 4 IPS dabao"
+            text = "Kill Switch ON | ALL 3 (100) scan karke CHECK 4 IPS dabao"
             textSize = 11f
             setTextColor(Color.parseColor("#38BDF8"))
             setPadding(8, 8, 8, 8)
@@ -379,14 +379,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildAntiDetectScript(country: String): String {
         val (tzName, tzOffset, langPrimary) = when (country.uppercase()) {
-            "GB" -> Triple("Europe/London", 0, "en-GB")
-            "DE" -> Triple("Europe/Berlin", -60, "de-DE")
-            "CA" -> Triple("America/Toronto", 300, "en-CA")
             "AU" -> Triple("Australia/Sydney", -600, "en-AU")
-            "FR" -> Triple("Europe/Paris", -60, "fr-FR")
-            "NL" -> Triple("Europe/Amsterdam", -60, "nl-NL")
-            "SE" -> Triple("Europe/Stockholm", -60, "sv-SE")
-            "CH" -> Triple("Europe/Zurich", -60, "de-CH")
+            "DE" -> Triple("Europe/Berlin", -60, "de-DE")
             else -> Triple("America/New_York", 300, "en-US")
         }
         return """
@@ -472,7 +466,7 @@ class MainActivity : AppCompatActivity() {
             .filter { it in tier1Set }
             .toSet()
 
-        if (!isBackgroundRefill) statusText.text = "Scanning Tier-1 $label servers..."
+        if (!isBackgroundRefill) statusText.text = "Scanning $label servers..."
 
         proxyPool.execute {
             try {
@@ -504,14 +498,14 @@ class MainActivity : AppCompatActivity() {
                 val candidates = rawSet.shuffled().take(250)
                 if (candidates.isEmpty()) {
                     runOnUiThread {
-                        if (!isBackgroundRefill) statusText.text = "No Tier-1 $label servers found. Retry."
+                        if (!isBackgroundRefill) statusText.text = "No $label servers found. Retry."
                         isScanning = false
                     }
                     return@execute
                 }
 
                 if (!isBackgroundRefill) {
-                    runOnUiThread { statusText.text = "GeoIP-verifying ${candidates.size} Tier-1 servers..." }
+                    runOnUiThread { statusText.text = "GeoIP-verifying ${candidates.size}$label servers..." }
                 }
 
                 val foundNow = CopyOnWriteArrayList<ProxyItem>()
@@ -528,7 +522,7 @@ class MainActivity : AppCompatActivity() {
                                 if (verifiedCountry != null) {
                                     foundNow.add(baseItem.copy(country = verifiedCountry))
                                     if (!isBackgroundRefill) {
-                                        runOnUiThread { statusText.text = "Tier-1 IPs: ${foundNow.size} / $maxServersTarget..." }
+                                        runOnUiThread { statusText.text = "$label IPs: ${foundNow.size} /$maxServersTarget..." }
                                     }
                                 }
                             }
@@ -555,13 +549,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         proxyInput.setText(liveServers.joinToString("\n") { it.toLine() })
-                        statusText.text = "Tier-1 Pool Ready | Live: ${liveServers.size} | Blocked: ${blockedServers.size}"
+                        statusText.text = "$label Pool Ready | Live: ${liveServers.size} \vert{} Blocked:${blockedServers.size}"
                         if (isRunning && !isBackgroundRefill) {
                             handler.removeCallbacksAndMessages(null)
                             handler.post(loopRunnable)
                         }
                     } else if (!isBackgroundRefill) {
-                        statusText.text = "0 live Tier-1 $label servers right now. Retry TIER-1."
+                        statusText.text = "0 live $label servers right now. Retry ALL 3."
                     }
                 }
             } catch (_: Exception) {
@@ -711,14 +705,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun acceptLangForCountry(country: String): String = when (country.uppercase()) {
-        "GB" -> "en-GB,en;q=0.9"
-        "DE" -> "de-DE,de;q=0.9,en;q=0.8"
-        "CA" -> "en-CA,en;q=0.9"
         "AU" -> "en-AU,en;q=0.9"
-        "FR" -> "fr-FR,fr;q=0.9,en;q=0.8"
-        "NL" -> "nl-NL,nl;q=0.9,en;q=0.8"
-        "SE" -> "sv-SE,sv;q=0.9,en;q=0.8"
-        "CH" -> "de-CH,de;q=0.9,en;q=0.8"
+        "DE" -> "de-DE,de;q=0.9,en;q=0.8"
         else -> "en-US,en;q=0.9"
     }
 
@@ -731,7 +719,7 @@ class MainActivity : AppCompatActivity() {
         val proxy = screenProxies.get(slot)
         if (proxy == null) {
             return if (killSwitchCheck.isChecked) {
-                if (request.isForMainFrame) killSwitchResponse("Kill Switch Active: Real IP Protected. Scan TIER-1 first.")
+                if (request.isForMainFrame) killSwitchResponse("Kill Switch Active: Real IP Protected. Scan ALL 3 first.")
                 else WebResourceResponse("text/plain", "utf-8", 503, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             } else null
         }
@@ -900,7 +888,7 @@ class MainActivity : AppCompatActivity() {
                 screenCookies[slot].clear()
                 screenLabels[slot].text = "S${slot + 1}: Kill Switch (Rescanning)"
                 screenSwitching[slot].set(false)
-                statusText.text = "Pool empty! Scanning fresh Tier-1 $lastCountryLabel servers..."
+                statusText.text = "Pool empty! Scanning fresh $lastCountryLabel servers..."
                 fetchAndTestVpnServers(lastCountryCodes, lastCountryLabel, false)
             }
         }
@@ -924,7 +912,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (killSwitchCheck.isChecked) {
                 lockWebViewFallbackBridge()
-                statusText.text = "Kill Switch Blocked! Pehle TIER-1 scan karo ya proxies paste karo."
+                statusText.text = "Kill Switch Blocked! Pehle ALL 3 scan karo ya proxies paste karo."
                 Toast.makeText(this, "Kill Switch ON: Pehle proxies scan/paste karo!", Toast.LENGTH_SHORT).show()
                 onReady(false)
             } else {
@@ -951,7 +939,7 @@ class MainActivity : AppCompatActivity() {
             val proxyConfig = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${localProxyPorts[0]}").build()
             ProxyController.getInstance().setProxyOverride(proxyConfig, singleExecutor) {
                 runOnUiThread {
-                    statusText.text = "4 Tier-1 IPs Active | Live: $size | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
+                    statusText.text = "4 US/AU/DE IPs Active | Live: $size | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
                     onReady(true)
                 }
             }
@@ -1118,7 +1106,7 @@ class MainActivity : AppCompatActivity() {
                     if (ok && isRunning) executeStaggeredCycle(targetUrl)
                 }
             } else {
-                statusText.text = "4 Tier-1 IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
+                statusText.text = "4 US/AU/DE IPs Active | Live: ${liveServers.size} | Blocked: ${blockedServers.size} | Cycle: $cycleCount"
                 executeStaggeredCycle(targetUrl)
             }
 
@@ -1148,7 +1136,7 @@ class MainActivity : AppCompatActivity() {
         }
         syncProxiesFromInput()
         if (liveServers.isEmpty() && killSwitchCheck.isChecked) {
-            Toast.makeText(this, "Kill Switch ON: Pehle TIER-1 scan karo ya proxies paste karo!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Kill Switch ON: Pehle ALL 3 scan karo ya proxies paste karo!", Toast.LENGTH_SHORT).show()
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
